@@ -1,36 +1,22 @@
 const std = @import("std");
-const common = @import("../common.zig");
+const common = @import("../root.zig");
 const scriptedit = @import("../parser/scriptedit.zig");
-const lexer = common.lexer;
+const lexer = @import("../lexer/lexer.zig");
 
-const Token = @import("../lexer/token.zig").Token;
+const Token = lexer.Token;
+const Tag = Token.Tag;
 
 const Error = common.Error;
-const Keyword = common.Keyword;
 
 const ScriptEdit = scriptedit.ScriptEdit;
 
 pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*ScriptEdit), queue_size: *std.atomic.Value(u8), allocator: std.mem.Allocator, io: std.Io) Error!void {
-    var tokens = lexer.getTokens(data, allocator) catch |err| {
-        return switch (err) {
-            lexer.Error.OutOfMemory => Error.OutOfMemory,
-            lexer.Error.UnknownKeyword => Error.SyntaxError,
-        };
-    };
-
-    defer { //free tokens
-        for (tokens.items) |t| {
-            allocator.free(t.data);
-        }
-        tokens.deinit(allocator);
-    }
+    var lex: lexer.Lexer = .init(data, allocator);
 
     var opened_script_file: []const u8 = "";
     defer if (opened_script_file.len > 0) allocator.free(opened_script_file);
 
     var script_file_is_opened = false;
-
-    var i: usize = 0;
 
     var override_edit: ScriptEdit = .{ //edit queued to replace/add current .as file
         .file = allocator.dupe(u8, file) catch return Error.OutOfMemory,
@@ -40,284 +26,233 @@ pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*Scr
 
     errdefer override_edit.deinit(allocator);
 
-    while (i < tokens.items.len) : (i += 1) {
-        var token = tokens.items[i];
+    var token = lex.next();
+    while (token.tag != .eof) : (token = lex.next()) switch (token.tag) {
+        .@"kw_@open" => {
+            token = lex.next();
 
-        switch (token.keyword) {
-            Keyword.open => {
-                i += 1;
-                if (i + 1 >= tokens.items.len) return Error.SyntaxError;
-                token = tokens.items[i];
+            if (token.tag != Tag.text) return Error.SyntaxError;
+            const new_script_file = allocator.dupe(u8, token.lexeme) catch return Error.OutOfMemory;
+            errdefer allocator.free(new_script_file);
 
-                if (token.keyword != Keyword._text) return Error.SyntaxError;
+            if (opened_script_file.len > 0) {
+                allocator.free(opened_script_file);
+            }
+            opened_script_file = new_script_file;
+            script_file_is_opened = true;
+            
+            var next = lex.next();
+            while(next.tag != .newline and next.tag != .eof) next = lex.next(); //skip to next line
+        },
 
-                const new_script_file = allocator.dupe(u8, token.data) catch return Error.OutOfMemory;
+        .@"kw_@import" => {
+            if(!script_file_is_opened) return Error.SyntaxError;
 
-                if (opened_script_file.len > 0) {
-                    allocator.free(opened_script_file);
-                }
+            var next = lex.next();
+            if(next.tag != .text) return Error.SyntaxError;
 
-                opened_script_file = new_script_file;
-                script_file_is_opened = true;
+            const import_statement = allocator.print("import {s};", .{next.lexeme}) catch return Error.OutOfMemory;
+            errdefer allocator.free(import_statement);
 
-                while (i < tokens.items.len and token.keyword != Keyword._newline) : (i += 1) { //skip to next line
-                    token = tokens.items[i];
-                }
-                i -= 1;
-            },
-
-            Keyword.import => {
-                if (!script_file_is_opened) return Error.SyntaxError;
-
-                var import_tokens: std.ArrayList([]const u8) = .empty;
-                defer import_tokens.clearAndFree(allocator);
-
-                i += 1;
-                if (i + 1 >= tokens.items.len) return Error.SyntaxError;
-                token = tokens.items[i];
-
-                import_tokens.append(allocator, "import ") catch return Error.OutOfMemory;
-                import_tokens.append(allocator, token.data) catch return Error.OutOfMemory;
-                import_tokens.append(allocator, ";") catch return Error.OutOfMemory;
-
-                const import_statement = std.mem.concat(allocator, u8, import_tokens.items) catch return Error.OutOfMemory;
-                errdefer allocator.free(import_statement);
-
-                var edit: ScriptEdit = .{};
-
-                edit.operation = .ADD;
-                edit.target = .{
+            var edit: ScriptEdit = .{
+                .operation = .ADD,
+                .target = .{
                     .scope = .IMPORT,
-                };
-                edit.file = allocator.dupe(u8, opened_script_file) catch return Error.OutOfMemory;
-                errdefer allocator.free(edit.file);
+                },
+            };
+            edit.file = allocator.dupe(u8, opened_script_file) catch return Error.OutOfMemory;
+            errdefer allocator.free(edit.file);
 
-                edit.data = import_statement;
+            edit.data = import_statement;
 
-                const submit_edit = allocator.create(ScriptEdit) catch return Error.OutOfMemory;
-                submit_edit.* = edit;
+            const submit_edit = allocator.create(ScriptEdit) catch return Error.OutOfMemory;
+            errdefer {
+                submit_edit.deinit(allocator);
+                allocator.destroy(submit_edit);
+            }
+            submit_edit.* = edit;
 
-                queue.putOne(io, submit_edit) catch {
-                    submit_edit.deinit(allocator);
-                    allocator.destroy(submit_edit);
-                    return Error.ThreadingError;
-                };
-                _ = queue_size.fetchAdd(1, .release);
+            queue.putOne(io, submit_edit) catch return Error.ThreadingError;
+            _ = queue_size.fetchAdd(1, .release);
 
-                while (i < tokens.items.len and token.keyword != Keyword._newline) : (i += 1) { //skip to next line
-                    token = tokens.items[i];
-                }
-                i -= 1;
-            },
+            while(next.tag != .newline and next.tag != .eof) next = lex.next(); //skip to next line
+        },
 
-            Keyword.patch => {
-                if (!script_file_is_opened) return Error.SyntaxError;
+        .@"kw_@patch" => {
+            if(!script_file_is_opened) return Error.SyntaxError;
+            
+            var next = lex.next();
+            var edit: ScriptEdit = .{
+                .operation = .REPLACE,
+                .target = .{},
+            };
 
-                i += 1;
-                if (i + 1 >= tokens.items.len) return Error.SyntaxError;
-                token = tokens.items[i];
+            edit.file = allocator.dupe(u8, opened_script_file) catch return Error.OutOfMemory;
+            errdefer allocator.free(edit.file);
 
-                var edit: ScriptEdit = .{};
+            edit.target.scope = switch (next.tag) {
+                .kw_global => .GLOBAL,
+                .kw_auto => .AUTO,
+                .text => .CLASS,
 
-                edit.file = allocator.dupe(u8, opened_script_file) catch return Error.OutOfMemory;
-                errdefer allocator.free(edit.file);
+                else => return Error.SyntaxError,
+            };
 
-                edit.operation = .REPLACE;
-                edit.target = .{};
+            if(edit.target.scope == .CLASS) { //get class identifier
+                edit.target.identifier = allocator.dupe(u8, next.lexeme) catch return Error.OutOfMemory;
+            }
+            errdefer if(edit.target.identifier.len > 0) {
+                allocator.free(edit.target.identifier);
+            };
 
-                edit.target.scope = switch (token.keyword) {
-                    Keyword.GLOBAL => scriptedit.Scope.GLOBAL,
-                    Keyword.AUTO => scriptedit.Scope.AUTO,
-                    Keyword._text => scriptedit.Scope.CLASS,
+            const subtarget = allocator.create(scriptedit.Target) catch return Error.OutOfMemory;
+            errdefer allocator.destroy(subtarget);
+            subtarget.* = .{};
 
-                    else => return Error.SyntaxError,
-                };
+            edit.target.target = subtarget;
 
-                if (edit.target.scope == .CLASS) { //get class identifier
-                    edit.target.identifier = allocator.dupe(u8, token.data) catch return Error.OutOfMemory;
-                }
-                errdefer if (edit.target.identifier.len > 0) {
-                    allocator.free(edit.target.identifier);
-                };
+            next = lex.next();
+            edit.target.target.?.scope = switch (next.tag) {
+                .kw_function => .FUNCTION,
+                .kw_property => .PROPERTY,
+                .kw_enum => .ENUM,
+                .kw_class => .CLASS,
 
-                const sub_target = allocator.create(scriptedit.Target) catch return Error.OutOfMemory;
-                sub_target.* = .{};
-                errdefer allocator.destroy(sub_target);
+                else => return Error.SyntaxError,
+            };
 
-                edit.target.target = sub_target;
+            next = lex.next();
+            edit.target.target.?.identifier = allocator.dupe(u8, next.lexeme) catch return Error.OutOfMemory;
+            errdefer if(edit.target.target.?.identifier.len > 0) {
+                allocator.free(edit.target.target.?.identifier);
+            };
 
-                i += 1;
-                if (i + 1 >= tokens.items.len) return Error.SyntaxError;
-                token = tokens.items[i];
+            while(next.tag != .newline and next.tag != .eof) next = lex.next(); //skip to next line
 
-                edit.target.target.?.scope = switch (token.keyword) {
-                    Keyword.FUNCTION => scriptedit.Scope.FUNCTION,
-                    Keyword.PROPERTY => scriptedit.Scope.PROPERTY,
-                    Keyword.ENUM => scriptedit.Scope.ENUM,
-                    Keyword.CLASS => scriptedit.Scope.CLASS,
+            while(next.tag != .eof) : (next = lex.next()) {
+                if(next.tag == .@"kw_@end") break;
 
-                    else => return Error.SyntaxError,
-                };
+                const new_data = allocator.print("{s} {s}", .{ edit.data, next.lexeme }) catch return Error.OutOfMemory;
+                errdefer allocator.free(new_data);
+                allocator.free(edit.data);
 
-                i += 1;
-                if (i + 1 >= tokens.items.len) return Error.SyntaxError;
-                token = tokens.items[i];
-                edit.target.target.?.identifier = allocator.dupe(u8, token.data) catch return Error.OutOfMemory;
-                errdefer if (edit.target.target.?.identifier.len > 0) {
-                    allocator.free(edit.target.identifier);
-                };
-
-                while (i < tokens.items.len and token.keyword != Keyword._newline) : (i += 1) { //skip to next line
-                    token = tokens.items[i];
-                }
-                i -= 1;
-
-                i += 1;
-                if (i + 1 >= tokens.items.len) return Error.SyntaxError;
-                while (i < tokens.items.len) : (i += 1) {
-                    token = tokens.items[i];
-                    if (token.keyword == Keyword.end) break;
-
-                    const new_data = std.fmt.allocPrint(allocator, "{s} {s}", .{ edit.data, token.data }) catch return Error.OutOfMemory;
-                    errdefer allocator.free(new_data);
-                    allocator.free(edit.data);
-
-                    edit.data = new_data;
-                } else if (token.keyword != Keyword.end) { //tokens ran out, return syntax error
-                    return Error.SyntaxError;
-                }
-
-                const submit_edit = allocator.create(ScriptEdit) catch return Error.OutOfMemory;
-                submit_edit.* = edit;
-
-                queue.putOne(io, submit_edit) catch {
-                    submit_edit.deinit(allocator);
-                    allocator.destroy(submit_edit);
-                    return Error.ThreadingError;
-                };
-                _ = queue_size.fetchAdd(1, .release);
-
-                while (i < tokens.items.len and token.keyword != Keyword._newline) : (i += 1) { //skip to next line
-                    token = tokens.items[i];
-                }
-                i -= 1;
-            },
-
-            Keyword.add => {
-                if (!script_file_is_opened) return Error.SyntaxError;
-
-                i += 1;
-                if (i + 1 >= tokens.items.len) return Error.SyntaxError;
-                token = tokens.items[i];
-
-                var edit: ScriptEdit = .{};
-
-                edit.file = allocator.dupe(u8, opened_script_file) catch return Error.OutOfMemory;
-                errdefer allocator.free(edit.file);
-
-                edit.operation = .ADD;
-
-                edit.target.scope = switch (token.keyword) {
-                    Keyword.GLOBAL => scriptedit.Scope.GLOBAL,
-                    Keyword.AUTO => scriptedit.Scope.AUTO,
-                    Keyword._text => scriptedit.Scope.CLASS,
-
-                    else => return Error.SyntaxError,
-                };
-
-                if (edit.target.scope == .CLASS) { //get class identifier
-                    edit.target.identifier = allocator.dupe(u8, token.data) catch return Error.OutOfMemory;
-                }
-                errdefer if (edit.target.identifier.len > 0) {
-                    allocator.free(edit.target.identifier);
-                };
-
-                const sub_target = allocator.create(scriptedit.Target) catch return Error.OutOfMemory;
-                sub_target.* = .{};
-                errdefer allocator.destroy(sub_target);
-
-                edit.target.target = sub_target;
-
-                i += 1;
-                if (i + 1 >= tokens.items.len) return Error.SyntaxError;
-                token = tokens.items[i];
-
-                edit.target.target.?.scope = switch (token.keyword) {
-                    Keyword.FUNCTION => scriptedit.Scope.FUNCTION,
-                    Keyword.PROPERTY => scriptedit.Scope.PROPERTY,
-                    Keyword.ENUM => scriptedit.Scope.ENUM,
-                    Keyword.CLASS => scriptedit.Scope.CLASS,
-
-                    else => return Error.SyntaxError,
-                };
-
-                i += 1;
-                if (i + 1 >= tokens.items.len) return Error.SyntaxError;
-                while (i < tokens.items.len) : (i += 1) {
-                    token = tokens.items[i];
-
-                    if (token.keyword == Keyword.end) break;
-
-                    const new_data = std.fmt.allocPrint(allocator, "{s} {s}", .{ edit.data, token.data }) catch return Error.OutOfMemory;
-                    errdefer allocator.free(new_data);
-                    allocator.free(edit.data);
-
-                    edit.data = new_data;
-                } else if (token.keyword != Keyword.end) { //tokens ran out, return syntax error
-                    return Error.SyntaxError;
-                }
-
-                const submit_edit = allocator.create(ScriptEdit) catch return Error.OutOfMemory;
-                submit_edit.* = edit;
-
-                queue.putOne(io, submit_edit) catch {
-                    submit_edit.deinit(allocator);
-                    allocator.destroy(submit_edit);
-                    return Error.ThreadingError;
-                };
-                _ = queue_size.fetchAdd(1, .release);
-
-                while (i < tokens.items.len and token.keyword != Keyword._newline) : (i += 1) { //skip to next line
-                    token = tokens.items[i];
-                }
-                i -= 1;
-            },
-
-            Keyword.comment => {
-                while (i < tokens.items.len and token.keyword != Keyword._newline) : (i += 1) { //skip to next line
-                    token = tokens.items[i];
-                }
-                i -= 1;
-            },
-
-            Keyword._text => {
-                while (i < tokens.items.len) : (i += 1) {
-                    token = tokens.items[i];
-                    if(tokenIsFunctionalKeyword(token)) break;
-
-                    const new_data = std.fmt.allocPrint(allocator, "{s} {s}", .{ override_edit.data, token.data }) catch return Error.OutOfMemory;
-                    errdefer allocator.free(new_data);
-
-                    allocator.free(override_edit.data);
-
-                    override_edit.data = new_data;
-                }
-            },
-
-            Keyword._newline => {
-                //skip token
-            },
-
-            else => {
-                if (!tokenIsFunctionalKeyword(token)) { //token got mistakenly lexed as parameter instead of text - assumed
-                    tokens.items[i].keyword = ._text;
-                    i -= 1; //retry token
-                    continue;
-                }
+                edit.data = new_data;
+            } else {
                 return Error.SyntaxError;
-            },
+            }
+
+            const submit_edit = allocator.create(ScriptEdit) catch return Error.OutOfMemory;
+            errdefer {
+                submit_edit.deinit(allocator);
+                allocator.destroy(submit_edit);
+            }
+            submit_edit.* = edit;
+
+            queue.putOne(io, submit_edit) catch return Error.ThreadingError;
+            _ = queue_size.fetchAdd(1, .release);
+
+            while(next.tag != .newline and next.tag != .eof) next = lex.next(); //skip to next line
+        },
+
+        .@"kw_@add" => {
+            if(!script_file_is_opened) return Error.SyntaxError;
+            
+            var next = lex.next();
+            var edit: ScriptEdit = .{
+                .operation = .ADD,
+                .target = .{},
+            };
+
+            edit.file = allocator.dupe(u8, opened_script_file) catch return Error.OutOfMemory;
+            errdefer allocator.free(edit.file);
+
+            edit.target.scope = switch (next.tag) {
+                .kw_global => .GLOBAL,
+                .kw_auto => .AUTO,
+                .text => .CLASS,
+
+                else => return Error.SyntaxError,
+            };
+
+            if(edit.target.scope == .CLASS) { //get class identifier
+                edit.target.identifier = allocator.dupe(u8, next.lexeme) catch return Error.OutOfMemory;
+            }
+            errdefer if(edit.target.identifier.len > 0) {
+                allocator.free(edit.target.identifier);
+            };
+
+            const subtarget = allocator.create(scriptedit.Target) catch return Error.OutOfMemory;
+            errdefer allocator.destroy(subtarget);
+            subtarget.* = .{};
+
+            edit.target.target = subtarget;
+
+            next = lex.next();
+            edit.target.target.?.scope = switch (next.tag) {
+                .kw_function => .FUNCTION,
+                .kw_property => .PROPERTY,
+                .kw_enum => .ENUM,
+                .kw_class => .CLASS,
+
+                else => return Error.SyntaxError,
+            };
+
+            while(next.tag != .newline and next.tag != .eof) next = lex.next(); //skip to next line
+
+            while(next.tag != .eof) : (next = lex.next()) {
+                if(next.tag == .@"kw_@end") break;
+
+                const new_data = allocator.print("{s} {s}", .{ edit.data, next.lexeme }) catch return Error.OutOfMemory;
+                errdefer allocator.free(new_data);
+                allocator.free(edit.data);
+
+                edit.data = new_data;
+            } else {
+                return Error.SyntaxError;
+            }
+
+            const submit_edit = allocator.create(ScriptEdit) catch return Error.OutOfMemory;
+            errdefer {
+                submit_edit.deinit(allocator);
+                allocator.destroy(submit_edit);
+            }
+            submit_edit.* = edit;
+
+            queue.putOne(io, submit_edit) catch return Error.ThreadingError;
+            _ = queue_size.fetchAdd(1, .release);
+
+            while(next.tag != .newline and next.tag != .eof) next = lex.next(); //skip to next line
+        },
+
+        .text => {
+            while(token.tag != .eof) : (token = lex.next()) {
+                if(tagIsFunctional(token.tag)) break;
+
+                const new_data = allocator.print("{s} {s}", .{ override_edit.data, token.lexeme }) catch return Error.OutOfMemory;
+                errdefer allocator.free(new_data);
+
+                allocator.free(override_edit.data);
+                override_edit.data = new_data;
+            }
+        },
+
+        .newline => {
+            const new_data = allocator.print("{s}\n", .{ override_edit.data }) catch return Error.OutOfMemory;
+            errdefer allocator.free(new_data);
+
+            allocator.free(override_edit.data);
+            override_edit.data = new_data;
+        },
+
+        else => {
+            if(token.tag != .text) { //token got mistakenly lexed as parameter instead of text - assumed
+                token.tag = .text;
+                lex.index -= token.lexeme.len; //retry token
+                continue;
+            }
+            return Error.SyntaxError;
         }
-    }
+    };
 
     //push remaining override edit
     if (override_edit.data.len != 0) {
@@ -338,12 +273,13 @@ pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*Scr
     }
 }
 
-pub fn tokenIsFunctionalKeyword(tkn: Token) bool {
-    return switch (tkn.keyword) {
-        Keyword.open => true,
-        Keyword.import => true,
-        Keyword.patch => true,
-        Keyword.add => true,
+pub fn tagIsFunctional(tag: Tag) bool {
+    return switch (tag) {
+        .@"kw_@open" => true,
+        .@"kw_@import" => true,
+        .@"kw_@patch" => true,
+        .@"kw_@add" => true,
+        .@"kw_@end" => true,
 
         else => false,
     };

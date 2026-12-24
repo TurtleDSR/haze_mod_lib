@@ -1,8 +1,8 @@
 .{
     .name = .haze_mod_lib,
-    .version = "1.0.0",
+    .version = "1.0.1",
     .fingerprint = 0x51919bc75a5e3fc,
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zip = .{
             .url = "git+https://github.com/TurtleDSR/kuba_zip_zig/#b495acaa2f740a6ac845295f2806c50f333fa4ea",

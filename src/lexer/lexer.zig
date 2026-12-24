@@ -1,10 +1,5 @@
 const std = @import("std");
-const common = @import("../common.zig");
-
 const lexertree = @import("lexertree.zig");
-
-const Token = @import("token.zig").Token;
-const Keyword = common.Keyword;
 
 pub const tree = lexertree.tree;
 
@@ -13,75 +8,132 @@ pub const Error = error{
     OutOfMemory,
 };
 
-const token_delimiters = [_]u8{ ' ', '\t' };
+pub const Token = struct {
+    pub const Tag = enum {
+        //keywords
+        @"kw_@open",
+        @"kw_@import",
+        @"kw_@patch",
+        @"kw_@add",
+        @"kw_@end",
 
-/// **warning:**
-///
-/// Tokens returned will need to have their data individually
-/// as well as freeing the list itself.
-pub fn getTokens(data: []const u8, allocator: std.mem.Allocator) Error!std.ArrayList(Token) {
-    var tokens: std.ArrayList(Token) = .empty;
+        kw_global,
+        kw_auto,
+        kw_class,
+        kw_function,
+        kw_property,
+        kw_enum,
 
-    var token_str: std.ArrayList(u8) = .empty;
-    defer token_str.clearAndFree(allocator);
+        //misc
+        newline, //newline character
+        text, //can either be angelscript or plain text, implied by context.
+        invalid, //no-op, used as a default value for the token struct.
+        eof, //end of file
+    };
 
-    var token = Token{};
+    tag: Tag = .invalid,
+    lexeme: []const u8 = "",
+};
 
-    var i: usize = 0;
-    main_loop: while (i < data.len) : (i += 1) {
-        const cur = data[i];
+pub const Lexer = struct {
+    source: []const u8,
+    index: usize,
+    allocator: std.mem.Allocator,
 
-        if (cur == '\n' or cur == '\r') {
-            if (token_str.items.len != 0) {
-                token.keyword = lexertree.tree.getKeyword(token_str.items) catch ._text;
-                token.data = allocator.dupe(u8, token_str.items) catch return Error.OutOfMemory;
-     
-                tokens.append(allocator, token) catch return Error.OutOfMemory;
-                token = .{};
-                token_str.clearRetainingCapacity();
+    pub fn init(source: []const u8, allocator: std.mem.Allocator) Lexer {
+        return Lexer{
+            .source = source,
+            .index = 0,
+            .allocator = allocator,
+        };
+    }
 
-                const newline_token: Token = .{ .keyword = ._newline, .data = allocator.dupe(u8, "\n") catch return Error.OutOfMemory };
+    pub fn next(self: *Lexer) Token {
+        const start = self.index;
 
-                tokens.append(allocator, newline_token) catch return Error.OutOfMemory;
-            }
+        if(self.skip()) return Token{ .tag = .newline, .lexeme = "\n" };
 
-            if (cur == '\r' and i + 1 < data.len and data[i + 1] == '\n') {
-                i += 1;
-            }
-            continue :main_loop;
+        if (self.index >= self.source.len) {
+            //end of file token
+            return Token{ .tag = .eof, .lexeme = self.source[self.source.len..self.source.len] };
         }
 
-        inline for (token_delimiters) |d| {
-            if (cur == d) {
-                if (token_str.items.len != 0) {
-                    token.keyword = lexertree.tree.getKeyword(token_str.items) catch ._text;
-                    token.data = allocator.dupe(u8, token_str.items) catch return Error.OutOfMemory;
-
-                    tokens.append(allocator, token) catch return Error.OutOfMemory;
-                    token = .{};
-                    token_str.clearRetainingCapacity();
-                }
-                continue :main_loop;
-            }
+        while (self.index < self.source.len and isIdentifierValid(self.source[self.index])) {
+            self.advance();
         }
+        const lexeme = self.source[start..self.index];
+        const tag = tree.getKeyword(lexeme) catch {
+            //text if lexeme is not valid keyword
+            return Token{ .tag = .text, .lexeme = lexeme };
+        };
 
-        token_str.append(allocator, cur) catch return Error.OutOfMemory;
+        defer self.advance();
+        return Token{ .tag = tag, .lexeme = lexeme };
+    }
 
-        if (std.mem.eql(u8, token_str.items, "@//")) {
-            token.keyword = .comment;
-            token.data = allocator.dupe(u8, token_str.items) catch return Error.OutOfMemory;
-          
-            tokens.append(allocator, token) catch return Error.OutOfMemory;
-            token = .{};
-            token_str.clearRetainingCapacity();
-            continue :main_loop;
+    /// Sets lexer position to that of the provided `tkn`.
+    pub fn goto(self: *Lexer, tkn: Token) void {
+        self.index = (tkn.lexeme.ptr - self.source.ptr) / @sizeOf(u8);
+
+        _ = self.next(); //skip next since it will return tkn
+    }
+
+    fn advance(self: *Lexer) void {
+        if (self.index < self.source.len) {
+            self.index += 1;
         }
     }
 
-    token.keyword = lexertree.tree.getKeyword(token_str.items) catch ._text;
-    token.data = allocator.dupe(u8, token_str.items) catch return Error.OutOfMemory;
-   
-    tokens.append(allocator, token) catch return Error.OutOfMemory;
+    /// Skip whitespace and comments.
+    /// Returns true if newline token should be inserted
+    fn skip(self: *Lexer) bool {
+        var newline = false;
 
-    return tokens;
+        while (self.index < self.source.len) {
+            const c = self.source[self.index];
+            switch (c) {
+                ' ', '\t', '\r' => {
+                    self.advance();
+                },
+
+                '\n' => {
+                    self.advance();
+                    newline = true;
+                },
+
+                '@' => {
+                    if (self.source[self.index + 1] == '/' and self.source[self.index + 2] == '/') {
+                        while (self.index < self.source.len and self.source[self.index] != '\n') {
+                            self.advance();
+                        }
+                        if (self.index < self.source.len) {
+                            self.advance();
+                            newline = true;
+                        }
+                    }
+                    break;
+                },
+
+                '/' => {
+                    if (self.source[self.index + 1] == '/') {
+                        while (self.index < self.source.len and self.source[self.index] != '\n') {
+                            self.advance();
+                        }
+                        if (self.index < self.source.len) {
+                            self.advance();
+                            newline = true;
+                        }
+                    }
+                    break;
+                },
+                else => break,
+            }
+        }
+
+        return newline;
+    }
+};
+
+inline fn isIdentifierValid(char: u8) bool {
+    return (char != '\n' and char != '\r' and char != ' ' and char != '\t');
 }

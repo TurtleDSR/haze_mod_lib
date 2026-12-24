@@ -1,9 +1,38 @@
-const common = @import("common");
+pub const modlib = @import("handle/modlib.zig");
+pub const mod = @import("handle/mod.zig");
+pub const lexer = @import("lexer/lexer.zig");
+pub const parser = @import("parser/parser.zig");
 
-pub const ModLib = common.modlib.ModLib;
+pub const ModLib = modlib.ModLib;
+pub const Mod = mod.Mod;
 
-pub const Mod = common.mod.Mod;
-pub const ModProperties = common.mod.ModProperties;
+pub const Error = error{
+    Success, //should never be returned
 
-pub const Error = common.Error;
-pub const ModFormat = common.ModFormat;
+    FileNotFound,
+    FileOpenFailure,
+    FileReadError,
+    FileWriteError,
+
+    OutOfMemory,
+    ThreadingError,
+
+    SyntaxError,
+    MissingDependency,
+
+    ClassNotFound,
+    FunctionNotFound,
+    PropertyNotFound,
+    EnumNotFound,
+
+    PropertiesOpenError,
+    PropertiesReadError,
+    PropertiesParseError,
+
+    UnknownError,
+};
+
+pub const ModFormat = enum {
+    HAZEMOD,
+    ZIP,
+};

@@ -7,21 +7,13 @@ pub fn build(b: *std.Build) !void {
     //dependencies
     const zip = b.dependency("zip", .{});
 
-    //common
-    const common_module = b.createModule(.{
-        .root_source_file = b.path("src/common.zig"),
-        .target = target,
-        .optimize = optimise,
-    });
-    common_module.addImport("zip", zip.module("zip"));
-
     //root
     const root_module = b.addModule("modlib", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimise,
     });
-    root_module.addImport("common", common_module);
+    root_module.addImport("zip", zip.module("zip"));
 
     //test step
     const test_module = b.createModule(.{
@@ -30,7 +22,6 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimise,
     });
     test_module.addImport("modlib", root_module);
-    test_module.addImport("common", common_module);
 
     const tests = b.addTest(.{
         .root_module = test_module,

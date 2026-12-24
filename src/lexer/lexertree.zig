@@ -1,23 +1,15 @@
 const std = @import("std");
-const common = @import("../common.zig");
 const lexer = @import("lexer.zig");
 
 const BUILDER: LexerTreeBuilder = blk: {
     var builder = LexerTreeBuilder{};
 
-    builder.addKeyword("@open", common.Keyword.open);
-    builder.addKeyword("@import", common.Keyword.import);
-    builder.addKeyword("@patch", common.Keyword.patch);
-    builder.addKeyword("@add", common.Keyword.add);
-    builder.addKeyword("@end", common.Keyword.end);
-    builder.addKeyword("@//", common.Keyword.comment);
-
-    builder.addKeyword("global", common.Keyword.GLOBAL);
-    builder.addKeyword("auto", common.Keyword.AUTO);
-    builder.addKeyword("class", common.Keyword.CLASS);
-    builder.addKeyword("function", common.Keyword.FUNCTION);
-    builder.addKeyword("property", common.Keyword.PROPERTY);
-    builder.addKeyword("enum", common.Keyword.ENUM);
+    for(@typeInfo(lexer.Token.Tag).@"enum".field_names) |name| {
+        if(!std.mem.startsWith(u8, name, "kw_")) continue;
+        
+        //start from index 3 to ignore leading kw_
+        builder.addKeyword(name[3..], @field(lexer.Token.Tag, name));
+    }
 
     break :blk builder;
 };
@@ -27,7 +19,7 @@ pub const tree = LexerTree{ .nodes = BUILDER.nodes[0..BUILDER.node_count] };
 pub const LexerTree = struct {
     nodes: []const LexerNode,
 
-    pub fn getKeyword(self: LexerTree, key: []const u8) lexer.Error!common.Keyword {
+    pub fn getKeyword(self: LexerTree, key: []const u8) lexer.Error!lexer.Token.Tag {
         var idx: u32 = 0;
 
         for (key) |char| {
@@ -53,7 +45,7 @@ const LexerTreeBuilder = struct {
         return &self.nodes[0];
     }
 
-    pub fn addKeyword(comptime self: *LexerTreeBuilder, comptime key: []const u8, comptime keyword: common.Keyword) void {
+    pub fn addKeyword(comptime self: *LexerTreeBuilder, comptime key: []const u8, comptime keyword: lexer.Token.Tag) void {
         var node = self.getRoot();
 
         for (key) |char| {
@@ -76,6 +68,6 @@ const LexerTreeBuilder = struct {
 
 const NO_CHILD: u8 = std.math.maxInt(u8);
 const LexerNode = struct {
-    keyword: ?common.Keyword = null,
+    keyword: ?lexer.Token.Tag = null,
     children: [256]u8 = @splat(NO_CHILD),
 };

@@ -1,5 +1,5 @@
 const std = @import("std");
-const common = @import("../common.zig");
+const common = @import("../root.zig");
 const scriptedit = @import("../parser/scriptedit.zig");
 const threadmap = @import("threadmap.zig");
 
@@ -20,7 +20,7 @@ pub fn executeEdit(dir: []const u8, step: *ScriptEdit, map: *ThreadMap, allocato
     mutex.lockUncancelable(io);
     defer mutex.unlock(io);
 
-    const path = std.fmt.allocPrint(allocator, "{s}{s}", .{ dir, step.file }) catch return Error.OutOfMemory;
+    const path = allocator.print("{s}{s}", .{ dir, step.file }) catch return Error.OutOfMemory;
     defer allocator.free(path);
 
     const parent_dir = std.Io.Dir.path.dirname(path) orelse ".";
@@ -44,6 +44,7 @@ pub fn executeEdit(dir: []const u8, step: *ScriptEdit, map: *ThreadMap, allocato
     defer buf.deinit(allocator);
     buf.appendSlice(allocator, file_contents) catch return Error.OutOfMemory;
 
+    step.print();
     try resolveEdit(step, &buf, allocator);
 
     var writer = file.writer(io, file_contents);
@@ -326,7 +327,7 @@ fn getClassWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []cons
         .end = window.end,
     };
 
-    const class_def = std.fmt.allocPrint(allocator, "class {s}", .{identifier}) catch return Error.OutOfMemory;
+    const class_def = allocator.print("class {s}", .{identifier}) catch return Error.OutOfMemory;
     defer allocator.free(class_def);
 
     while (true) {
@@ -363,8 +364,8 @@ fn getPropertyWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []c
         .end = window.end,
     };
 
-    const property_def = std.fmt.allocPrint(allocator, "{s} =", .{identifier}) catch return Error.OutOfMemory;
-    const property_def_nospace = std.fmt.allocPrint(allocator, "{s}=", .{identifier}) catch return Error.OutOfMemory;
+    const property_def = allocator.print("{s} =", .{identifier}) catch return Error.OutOfMemory;
+    const property_def_nospace = allocator.print("{s}=", .{identifier}) catch return Error.OutOfMemory;
     defer allocator.free(property_def);
     defer allocator.free(property_def_nospace);
 
@@ -400,7 +401,7 @@ fn getEnumWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []const
         .end = window.end,
     };
 
-    const enum_def = std.fmt.allocPrint(allocator, "enum {s}", .{identifier}) catch return Error.OutOfMemory;
+    const enum_def = allocator.print("enum {s}", .{identifier}) catch return Error.OutOfMemory;
     defer allocator.free(enum_def);
 
     while (true) {
@@ -437,7 +438,7 @@ fn getFunctionWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []c
         .end = window.end,
     };
 
-    const function_def = std.fmt.allocPrint(allocator, "{s}(", .{identifier}) catch return Error.OutOfMemory;
+    const function_def = allocator.print("{s}(", .{identifier}) catch return Error.OutOfMemory;
     defer allocator.free(function_def);
 
     while (true) {

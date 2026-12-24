@@ -1,8 +1,8 @@
 const std = @import("std");
 const json = std.json;
-const common = @import("../common.zig");
+const common = @import("../root.zig");
 
-const zip = common.zip;
+const zip = @import("zip");
 
 const ModFormat = common.ModFormat;
 const Error = common.Error;

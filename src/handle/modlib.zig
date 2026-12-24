@@ -1,5 +1,5 @@
 const std = @import("std");
-const common = @import("../common.zig");
+const common = @import("../root.zig");
 
 const modpool = @import("../pool/modpool.zig");
 const scriptedit = @import("../parser/scriptedit.zig");
@@ -8,7 +8,7 @@ const threadmap = @import("../injector/threadmap.zig");
 const parser = @import("../parser/parser.zig");
 const injector = @import("../injector/injector.zig");
 
-const zip = common.zip;
+const zip = @import("zip");
 
 const Error = common.Error;
 const ModFormat = common.ModFormat;
@@ -64,8 +64,8 @@ pub const ModLib = struct {
     /// Do not forget to call deinit on the returned handle when finished.
     pub fn init(game_path: [:0]const u8, allocator: std.mem.Allocator) Error!ModLib {
         const handle: ModLib = .{
-            .scripts_path = std.fmt.allocPrintSentinel(allocator, "{s}/Script/", .{game_path}, 0) catch return Error.OutOfMemory,
-            .pak_path = std.fmt.allocPrintSentinel(allocator, "{s}/Content/Paks/", .{game_path}, 0) catch return Error.OutOfMemory,
+            .scripts_path = allocator.printSentinel("{s}/Script/", .{game_path}, 0) catch return Error.OutOfMemory,
+            .pak_path = allocator.printSentinel("{s}/Content/Paks/", .{game_path}, 0) catch return Error.OutOfMemory,
             ._allocator = allocator,
         };
 
@@ -299,12 +299,12 @@ pub const ModLib = struct {
                         defer if (pak_name_new) |p| allocator.free(p);
 
                         if (!std.mem.endsWith(u8, pak_name, "_P")) {
-                            pak_name_new = std.fmt.allocPrint(allocator, "{s}{s}", .{ pak_name, "_P" }) catch return Error.OutOfMemory;
+                            pak_name_new = allocator.print("{s}{s}", .{ pak_name, "_P" }) catch return Error.OutOfMemory;
 
                             pak_name = pak_name_new orelse pak_name;
                         }
 
-                        const path: [:0]u8 = std.fmt.allocPrintSentinel(allocator, "{s}/{s}{s}", .{ self.pak_path, pak_name, ".pak" }, 0) catch return Error.OutOfMemory;
+                        const path: [:0]u8 = allocator.printSentinel("{s}/{s}{s}", .{ self.pak_path, pak_name, ".pak" }, 0) catch return Error.OutOfMemory;
                         defer allocator.free(path);
 
                         z.fileReadEntry(path) catch return Error.FileWriteError;
