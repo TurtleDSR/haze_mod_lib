@@ -26,10 +26,7 @@ test "inject hazemod" {
 
     try handle.queueMod(mod);
 
-    handle.installMods(testing.io) catch |err| {
-        std.debug.print("{}", .{err});
-        return err;
-    };
+    try handle.installMods(testing.io);
 }
 
 test "inject pak hazemod" {

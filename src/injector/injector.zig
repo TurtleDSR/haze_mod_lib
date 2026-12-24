@@ -10,6 +10,11 @@ const ThreadMap = threadmap.ThreadMap;
 const Scope = scriptedit.Scope;
 const Operation = scriptedit.Operation;
 
+const Window = struct {
+    start: usize = 0,
+    end: usize = 0,
+};
+
 pub fn executeEdit(dir: []const u8, step: *ScriptEdit, map: *ThreadMap, allocator: std.mem.Allocator, io: std.Io) Error!void {
     defer {
         step.deinit(allocator);
@@ -44,7 +49,6 @@ pub fn executeEdit(dir: []const u8, step: *ScriptEdit, map: *ThreadMap, allocato
     defer buf.deinit(allocator);
     buf.appendSlice(allocator, file_contents) catch return Error.OutOfMemory;
 
-    step.print();
     try resolveEdit(step, &buf, allocator);
 
     var writer = file.writer(io, file_contents);
@@ -52,119 +56,62 @@ pub fn executeEdit(dir: []const u8, step: *ScriptEdit, map: *ThreadMap, allocato
     writer.end() catch return Error.FileWriteError;
 }
 
-/// Kinda grimy function that switches over all valid scope cases.
-/// If it aint broke dont fix it, also jump tables are fast ig.
+
 fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem.Allocator) Error!void {
-    switch (edit.target.scope) {
-        Scope.IMPORT => switch (edit.operation) { //import operation only
-            Operation.ADD => { //add import statement
-                buffer.insertSlice(allocator, 0, edit.data) catch return Error.FileWriteError;
-            },
-            else => return Error.SyntaxError,
-        },
+    switch(edit.operation) {
+        .REPLACE => switch (edit.target.scope) {
+            .AUTO, .GLOBAL => if(edit.target.target) |t| {
+                var window: Window = .{
+                    .end = buffer.items.len,
+                };
 
-        Scope.GLOBAL => switch (edit.operation) { //global scope
-            Operation.ADD => { //append code to end of file
-                buffer.appendSlice(allocator, edit.data) catch return Error.OutOfMemory;
-            },
+                switch (t.scope) {
+                    .CLASS => window = try getClassWindow(window, buffer, edit.target.identifier, allocator),
+                    .FUNCTION => window = try getFunctionWindow(window, buffer, t.identifier, allocator),
+                    .PROPERTY => window = try getPropertyWindow(window, buffer, t.identifier, allocator),
+                    .ENUM => window = try getEnumWindow(window, buffer, t.identifier, allocator),
 
-            Operation.REPLACE => if (edit.target.target) |t| switch (t.scope) {
-                Scope.FUNCTION => { //find first instance of function by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
+                    else => return Error.SyntaxError,
+                }
 
-                    window = try getFunctionWindow(window, buffer, edit.target.target.?.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-
-                Scope.ENUM => { //find first instance of enum by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getEnumWindow(window, buffer, edit.target.target.?.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-
-                Scope.PROPERTY => { //find first instance of property by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getPropertyWindow(window, buffer, edit.target.target.?.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-
-                Scope.CLASS => { //find class by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-
-                else => return Error.SyntaxError,
-            } else { //replace entire file
+                buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
+            } else if(edit.target.scope == .GLOBAL) { //replace entire file in global scope
                 buffer.clearRetainingCapacity();
                 buffer.appendSlice(allocator, edit.data) catch return Error.OutOfMemory;
-            },
+            } else return Error.SyntaxError,
+
+            .CLASS => if(edit.target.target) |t| {
+                var window: Window = .{
+                    .end = buffer.items.len,
+                };
+                window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
+
+                switch (t.scope) {
+                    .FUNCTION => window = try getFunctionWindow(window, buffer, t.identifier, allocator),
+                    .PROPERTY => window = try getPropertyWindow(window, buffer, t.identifier, allocator),
+                    .ENUM => window = try getEnumWindow(window, buffer, t.identifier, allocator),
+                    .CLASS => {},
+
+                    else => return Error.SyntaxError,
+                }
+
+                buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
+            } else return Error.SyntaxError,
 
             else => return Error.SyntaxError,
         },
 
-        Scope.AUTO => switch (edit.operation) {
-            Operation.REPLACE => if (edit.target.target) |t| switch (t.scope) {
-                Scope.FUNCTION => { //find first instance of function by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
+        .ADD => switch (edit.target.scope) {
+            .IMPORT => { //append data at the top of the file
+                buffer.insertSlice(allocator, 0, edit.data) catch return Error.FileWriteError;
+            },
 
-                    window = try getFunctionWindow(window, buffer, edit.target.target.?.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
+            .GLOBAL => { //append data at the end of the file
+                buffer.appendSlice(allocator, edit.data) catch return Error.FileWriteError;
+            },
 
-                Scope.ENUM => { //find first instance of enum by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getEnumWindow(window, buffer, edit.target.target.?.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-
-                Scope.PROPERTY => { //find first instance of property by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getPropertyWindow(window, buffer, edit.target.target.?.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-
-                Scope.CLASS => { //find class by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-                else => return Error.SyntaxError,
-            } else return Error.SyntaxError,
-
-            Operation.ADD => {
+            .AUTO => {
                 var window: Window = .{
-                    .start = 0,
                     .end = buffer.items.len,
                 };
 
@@ -172,98 +119,25 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                 buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
             },
 
+            .CLASS => if(edit.target.target) |t| switch (t.scope) {
+                .FUNCTION, .ENUM, .PROPERTY => {
+                    var window: Window = .{
+                        .end = buffer.items.len,
+                    };
+
+                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
+                    buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
+                },
+
+                else => return Error.SyntaxError,
+            } else return Error.SyntaxError,
+
             else => return Error.SyntaxError,
         },
 
-        Scope.CLASS => if (edit.target.target) |t| switch (edit.operation) {
-            Operation.REPLACE => switch (t.scope) {
-                Scope.FUNCTION => { //find function under class by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
-                    window = try getFunctionWindow(window, buffer, edit.target.target.?.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-
-                Scope.ENUM => { //find enum under class by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
-                    window = try getEnumWindow(window, buffer, edit.target.target.?.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-
-                Scope.PROPERTY => { //find property under class by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
-                    window = try getPropertyWindow(window, buffer, edit.target.target.?.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-
-                Scope.CLASS => { //find class by identifier and patch it
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
-                    buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
-                },
-                else => return Error.SyntaxError,
-            },
-
-            Operation.ADD => switch (t.scope) {
-                Scope.FUNCTION => { //add function under class
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
-                    buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
-                },
-
-                Scope.ENUM => { //add enum under class
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
-                    buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
-                },
-
-                Scope.PROPERTY => { //add property under class
-                    var window: Window = .{
-                        .start = 0,
-                        .end = buffer.items.len,
-                    };
-
-                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
-                    buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
-                },
-                else => return Error.SyntaxError,
-            },
-            else => return Error.SyntaxError,
-        } else return Error.SyntaxError,
-        else => return Error.SyntaxError,
+        .NONE => return Error.SyntaxError,
     }
 }
-
-const Window = struct {
-    start: usize = 0,
-    end: usize = 0,
-};
 
 fn findString(window: Window, buffer: *std.ArrayList(u8), string: []const u8) ?usize {
     if (string.len == 0 or window.end - window.start < string.len) return null;
