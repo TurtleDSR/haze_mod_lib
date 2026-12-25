@@ -1,6 +1,6 @@
 .{
     .name = .haze_mod_lib,
-    .version = "1.0.1",
+    .version = "1.1.0",
     .fingerprint = 0x51919bc75a5e3fc,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{

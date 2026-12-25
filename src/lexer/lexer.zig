@@ -14,6 +14,8 @@ pub const Token = struct {
         @"kw_@open",
         @"kw_@import",
         @"kw_@patch",
+        @"kw_@prepatch",
+        @"kw_@postpatch",
         @"kw_@add",
         @"kw_@end",
 

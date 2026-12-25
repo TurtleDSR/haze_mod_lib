@@ -48,6 +48,8 @@ pub const Scope = enum {
     IMPORT,
     CLASS,
     FUNCTION,
+    PREFUNCTION,
+    POSTFUNCTION,
     PROPERTY,
     ENUM,
     NONE, //default

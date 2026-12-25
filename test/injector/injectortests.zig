@@ -29,6 +29,30 @@ test "inject hazemod" {
     try handle.installMods(testing.io);
 }
 
+test "inject prepatch" {
+    var handle = try modlib.ModLib.init("test/static/sandbox", allocator);
+    defer handle.deinit();
+
+    var mod = try modlib.Mod.load("test/static/mods/PreloadFix.hazemod", allocator);
+    defer mod.deinit();
+
+    try handle.queueMod(mod);
+
+    try handle.installMods(testing.io);
+}
+
+test "inject postpatch" {
+    var handle = try modlib.ModLib.init("test/static/sandbox", allocator);
+    defer handle.deinit();
+
+    var mod = try modlib.Mod.load("test/static/mods/PostpatchTest.hazemod", allocator);
+    defer mod.deinit();
+
+    try handle.queueMod(mod);
+
+    try handle.installMods(testing.io);
+}
+
 test "inject pak hazemod" {
     var handle = try modlib.ModLib.init("test/static/sandbox", allocator);
     defer handle.deinit();

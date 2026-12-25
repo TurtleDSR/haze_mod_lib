@@ -51,7 +51,7 @@ pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*Scr
             var next = lex.next();
             if(next.tag != .text) return Error.SyntaxError;
 
-            const import_statement = allocator.print("import {s};", .{next.lexeme}) catch return Error.OutOfMemory;
+            const import_statement = allocator.print("import {s};\n", .{next.lexeme}) catch return Error.OutOfMemory;
             errdefer allocator.free(import_statement);
 
             var edit: ScriptEdit = .{
@@ -120,6 +120,74 @@ pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*Scr
 
                 else => return Error.SyntaxError,
             };
+
+            next = lex.next();
+            edit.target.target.?.identifier = allocator.dupe(u8, next.lexeme) catch return Error.OutOfMemory;
+            errdefer if(edit.target.target.?.identifier.len > 0) {
+                allocator.free(edit.target.target.?.identifier);
+            };
+
+            while(next.tag != .newline and next.tag != .eof) next = lex.next(); //skip to next line
+
+            while(next.tag != .eof) : (next = lex.next()) {
+                if(next.tag == .@"kw_@end") break;
+
+                const new_data = allocator.print("{s} {s}", .{ edit.data, next.lexeme }) catch return Error.OutOfMemory;
+                errdefer allocator.free(new_data);
+                allocator.free(edit.data);
+
+                edit.data = new_data;
+            } else {
+                return Error.SyntaxError;
+            }
+
+            const submit_edit = allocator.create(ScriptEdit) catch return Error.OutOfMemory;
+            errdefer {
+                submit_edit.deinit(allocator);
+                allocator.destroy(submit_edit);
+            }
+            submit_edit.* = edit;
+
+            queue.putOne(io, submit_edit) catch return Error.ThreadingError;
+            _ = queue_size.fetchAdd(1, .release);
+
+            while(next.tag != .newline and next.tag != .eof) next = lex.next(); //skip to next line
+        },
+
+        .@"kw_@prepatch", .@"kw_@postpatch" => {
+            if(!script_file_is_opened) return Error.SyntaxError;
+            
+            var next = lex.next();
+            var edit: ScriptEdit = .{
+                .operation = .ADD,
+                .target = .{},
+            };
+
+            edit.file = allocator.dupe(u8, opened_script_file) catch return Error.OutOfMemory;
+            errdefer allocator.free(edit.file);
+
+            edit.target.scope = switch (next.tag) {
+                .kw_global => .GLOBAL,
+                .kw_auto => .AUTO,
+                .text => .CLASS,
+
+                else => return Error.SyntaxError,
+            };
+
+            if(edit.target.scope == .CLASS) { //get class identifier
+                edit.target.identifier = allocator.dupe(u8, next.lexeme) catch return Error.OutOfMemory;
+            }
+            errdefer if(edit.target.identifier.len > 0) {
+                allocator.free(edit.target.identifier);
+            };
+
+            const subtarget = allocator.create(scriptedit.Target) catch return Error.OutOfMemory;
+            errdefer allocator.destroy(subtarget);
+            subtarget.* = .{
+                .scope = if(token.tag == .@"kw_@prepatch") .PREFUNCTION else .POSTFUNCTION,
+            };
+
+            edit.target.target = subtarget;
 
             next = lex.next();
             edit.target.target.?.identifier = allocator.dupe(u8, next.lexeme) catch return Error.OutOfMemory;

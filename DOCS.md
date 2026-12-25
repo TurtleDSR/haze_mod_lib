@@ -3,7 +3,11 @@
 
 * @import \<file> - Adds an import of the spcified file to the currently opened file.
 
-* @patch \<class> \<type> \<target> - Replaces a target function, enum or property within the specified class found within the currently opened file. type can be either property, enum, or function. @end must be used to define where the patch code scope ends. Class can be either a specified class/struct or auto (finds first instance under the target identifier).
+* @patch \<class> \<type> \<target> - Replaces a target function, enum or property within the specified class found within the currently opened file. type can be either property, enum, or function. @end must be used to define where the patch code scope ends. Class can be either a specified class/struct or auto (finds first instance of the target identifier).
+  
+* @prepatch \<class> \<target> - Injects code to be ran BEFORE the execution of a target function. Class can be either a specified class/struct or auto (finds first instance under of target function name).
+
+* @postpatch \<class> \<target> - Injects code to be ran AFTER the execution of a target function. Has greater performance and injection speed impact than prepatch, so only use this when order matters. Class can be either a specified class/struct or auto (finds first instance under of target function name).
 
 * @add \<class> \<type> - Adds a target function, enum, or property within the specified class found within the currently opened file. type can be either property, enum, or function. @end must be used to define where the added code scope ends. Class can be either a class/struct (not generally good practice to add functions to structs and adding a UFUNCTION will result in error) or auto (will add to the first found class) or global (added to the global scope).
 
@@ -73,6 +77,22 @@
       int custom_value = 3;
     @end
     ```
+* ### @prepatch:
+  ```cpp
+  @prepatch auto Tick //patch PlayerCharacter Tick function to bind a modded subsystem to the games ticks
+    if(Lobby::GetLobby().Network == EHazeLobbyNetwork::Local) {
+      if(IsCody()) GetPreloader().Tick(DeltaTime);
+    } else {
+      if(HasControl()) GetPreloader().Tick(DeltaTime);
+    }
+  @end
+  ```
+* ### @postpatch:
+  ```cpp
+  @postpatch auto BeginPlay //patch actor BeginPlay to update its position
+    self.ActorLocation += FVector(10, 10, 0);
+  ```
+
 * ### @import:
   ```cpp
   @import Mods.MyMod.FunctionLibrary.as //imports a library to the currently opened file to use in a patched function.

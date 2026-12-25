@@ -110,14 +110,39 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                 buffer.appendSlice(allocator, edit.data) catch return Error.FileWriteError;
             },
 
-            .AUTO => {
-                var window: Window = .{
-                    .end = buffer.items.len,
-                };
+            .AUTO => if(edit.target.target) |t| switch (t.scope) {
+                .FUNCTION, .ENUM, .PROPERTY => {
+                    var window: Window = .{
+                        .end = buffer.items.len,
+                    };
 
-                window = try getFirstClassWindow(window, buffer);
-                buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
-            },
+                    window = try getFirstClassWindow(window, buffer);
+                    buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
+                },
+
+                .PREFUNCTION => { //prepatch
+                    var window: Window = .{
+                        .end = buffer.items.len,
+                    };
+
+                    window = try getFunctionWindow(window, buffer, t.identifier, allocator);
+                    window = try getFunctionBodyWindow(window, buffer);
+
+                    buffer.insertSlice(allocator, window.start, edit.data) catch return Error.FileWriteError;
+                    buffer.insert(allocator, window.start, '\n') catch return Error.FileWriteError;
+                },
+
+                .POSTFUNCTION => { //postpatch
+                    var window: Window = .{
+                        .end = buffer.items.len,
+                    };
+
+                    window = try getFunctionWindow(window, buffer, t.identifier, allocator);
+                    try postpatchFunction(window, buffer, edit.data, allocator);
+                },
+
+                else => return Error.SyntaxError,
+            } else return Error.SyntaxError,
 
             .CLASS => if(edit.target.target) |t| switch (t.scope) {
                 .FUNCTION, .ENUM, .PROPERTY => {
@@ -142,9 +167,12 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
 fn findString(window: Window, buffer: *std.ArrayList(u8), string: []const u8) ?usize {
     if (string.len == 0 or window.end - window.start < string.len) return null;
 
-    var i = window.start;
-    while (i <= window.end - string.len) : (i += 1) {
+    for(window.start..window.end - string.len) |i| {
         if (std.mem.startsWith(u8, buffer.items[i..window.end], string)) {
+            if(i > 0) switch(buffer.items[i - 1]) {
+                ' ', '\t', '\r', '\n', ';', '{', '}' => {},
+                else => continue,
+            };
             return i;
         }
     }
@@ -153,8 +181,7 @@ fn findString(window: Window, buffer: *std.ArrayList(u8), string: []const u8) ?u
 
 fn findClosingBracket(window: Window, buffer: *std.ArrayList(u8)) ?usize {
     var count: usize = 0;
-    var i: usize = window.start;
-    while (i < window.end) : (i += 1) {
+    for(window.start..window.end) |i| {
         if (buffer.items[i] == '{') count += 1;
         if (buffer.items[i] == '}') count -= 1;
         if (count == 0) return i;
@@ -172,8 +199,7 @@ fn getFirstClassWindow(window: Window, buffer: *std.ArrayList(u8)) Error!Window 
     if(findString(win, buffer, "class")) |s| {
         win.start = s;
 
-        var i = s;
-        while (i < win.end) : (i += 1) {
+        for(s..win.end) |i| {
             if (buffer.items[i] == '{') {
                 win.start = i;
                 if (findClosingBracket(win, buffer)) |end| {
@@ -206,8 +232,7 @@ fn getClassWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []cons
 
     while (true) {
         if (findString(win, buffer, class_def)) |s| {
-            var i = s;
-            while (i < win.end) : (i += 1) {
+            for(s..win.end) |i| {
                 if (buffer.items[i] == '{') {
                     win.start = i;
                     if (findClosingBracket(win, buffer)) |end| {
@@ -246,8 +271,7 @@ fn getPropertyWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []c
     const start = findString(win, buffer, property_def) orelse findString(win, buffer, property_def_nospace);
 
     if (start) |s| {
-        var i = s;
-        while (i < win.end) : (i += 1) {
+        for(s..win.end) |i| {
             if (buffer.items[i] == ';') {
                 win.start = i;
                 var j = s;
@@ -280,8 +304,7 @@ fn getEnumWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []const
 
     while (true) {
         if (findString(win, buffer, enum_def)) |s| {
-            var i = s;
-            while (i < win.end) : (i += 1) {
+            for(s..win.end) |i| {
                 if (buffer.items[i] == '{') {
                     win.start = i;
                     if (findClosingBracket(win, buffer)) |end| {
@@ -317,9 +340,7 @@ fn getFunctionWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []c
 
     while (true) {
         if (findString(win, buffer, function_def)) |s| {
-            var i = s;
-
-            while (i < win.end) : (i += 1) {
+            for(s..win.end) |i| {
                 if (buffer.items[i] == '{') {
                     win.start = i;
                     if (findClosingBracket(win, buffer)) |end| {
@@ -347,4 +368,99 @@ fn getFunctionWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []c
             return Error.FunctionNotFound;
         }
     }
+}
+
+fn getFunctionBodyWindow(window: Window, buffer: *std.ArrayList(u8)) Error!Window {
+    for(window.start..window.end) |i| {
+        if(buffer.items[i] == '{') {
+            return .{
+                .start = i + 1,
+                .end = window.end,
+            };
+        }
+    }
+
+    return Error.FunctionNotFound;
+}
+
+fn getNextReturn(window: Window, buffer: *std.ArrayList(u8)) ?Window {
+    const win1 = findString(window, buffer, "return ");
+    const win2 = findString(window, buffer, "return;");
+
+    var start = window.start;
+    if(win1 != null) {
+        if(win2 != null) {
+            start = @min(win1.?, win2.?);
+        } else {
+            start = win1.?;
+        }
+    } else {
+        if(win2) |w| {
+            start = w;
+        } else return null;
+    }
+
+    return .{
+        .end = window.end,
+        .start = start,
+    };
+}
+
+fn postpatchFunction(window: Window, buffer: *std.ArrayList(u8), data: []const u8, allocator: std.mem.Allocator) Error!void {
+    const inserted_len = data.len + 1;
+    var current_end = window.end;
+    var win = getNextReturn(window, buffer);
+    while(win != null) {
+        var scopeInjection = false;
+
+        var current_start = win.?.start;
+        var i: usize = win.?.start;
+        
+        while(i > window.start) : (i -= 1) {
+            switch(buffer.items[i]) {
+                '{', ';' => {
+                    break;
+                },
+
+                ')' => {
+                    scopeInjection = true;
+                    buffer.insertSlice(allocator, i + 1, " {") catch return Error.FileWriteError;
+                    current_end += 2;
+                    break;
+                },
+
+                else => continue,
+            }
+        } else return Error.FunctionNotFound;
+
+        if(scopeInjection) {
+            var err = true;
+            for(buffer.items[current_start..current_end], current_start..) |char, idx| {
+                if(char == ';') {
+                    buffer.insertSlice(allocator, idx + 1, "\n}") catch return Error.FileWriteError;
+                    err = false;
+                    break;
+                }
+            }
+
+            if(err) return Error.FunctionNotFound;
+
+            current_end += 2;
+            current_start += 2;
+        }
+
+        buffer.insert(allocator, current_start, '\n') catch return Error.FileWriteError;
+        buffer.insertSlice(allocator, current_start, data) catch return Error.FileWriteError;
+
+        current_end += inserted_len;
+        current_start += inserted_len + 7; //7 is the length of "return " and "return;"
+
+        if(current_start >= current_end) break;
+
+        win = getNextReturn(.{ .start = current_start, .end = current_end }, buffer);
+    }
+
+    //add data at the end of the function in case of no return in void function
+    buffer.insertSlice(allocator, current_end - 1, "\n") catch return Error.FileWriteError;
+    buffer.insertSlice(allocator, current_end - 1, data) catch return Error.FileWriteError;
 }
