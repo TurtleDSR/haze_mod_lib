@@ -120,16 +120,16 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                 if(edit.target.target) |t| switch (t.scope) {
                     .FUNCTION, .ENUM, .PROPERTY => {
                         if(!auto) {
-                            window = try getFirstClassWindow(window, buffer);
+                            window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
                         } else {
-                            window = try getClassWindow(window, buffer, t.identifier, allocator);
+                            window = try getFirstClassWindow(window, buffer);
                         }
 
                         buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
                     },
 
                     .PREFUNCTION => { //prepatch
-                        if(!auto) window = try getClassWindow(window, buffer, t.identifier, allocator);
+                        if(!auto) window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
 
                         window = try getFunctionWindow(window, buffer, t.identifier, allocator);
                         window = try getFunctionBodyWindow(window, buffer);
@@ -139,7 +139,7 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                     },
 
                     .POSTFUNCTION => { //postpatch
-                        if(!auto) window = try getClassWindow(window, buffer, t.identifier, allocator);
+                        if(!auto) window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
 
                         window = try getFunctionWindow(window, buffer, t.identifier, allocator);
                         try postpatchFunction(window, buffer, edit.data, allocator);
