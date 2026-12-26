@@ -53,6 +53,18 @@ test "inject postpatch" {
     try handle.installMods(testing.io);
 }
 
+test "inject hazelib" {
+    var handle = try modlib.ModLib.init("test/static/sandbox", allocator);
+    defer handle.deinit();
+
+    var mod = try modlib.Mod.load("test/static/mods/HazeLib.hazemod", allocator);
+    defer mod.deinit();
+
+    try handle.queueMod(mod);
+
+    try handle.installMods(testing.io);
+}
+
 test "inject pak hazemod" {
     var handle = try modlib.ModLib.init("test/static/sandbox", allocator);
     defer handle.deinit();

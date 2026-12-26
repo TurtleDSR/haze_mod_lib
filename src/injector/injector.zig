@@ -110,52 +110,44 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                 buffer.appendSlice(allocator, edit.data) catch return Error.FileWriteError;
             },
 
-            .AUTO => if(edit.target.target) |t| switch (t.scope) {
-                .FUNCTION, .ENUM, .PROPERTY => {
-                    var window: Window = .{
-                        .end = buffer.items.len,
-                    };
+            .AUTO, .CLASS => {
+                var window: Window = .{
+                    .end = buffer.items.len,
+                };
 
-                    window = try getFirstClassWindow(window, buffer);
-                    buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
-                },
+                const auto = (edit.target.scope == .AUTO);
 
-                .PREFUNCTION => { //prepatch
-                    var window: Window = .{
-                        .end = buffer.items.len,
-                    };
+                if(edit.target.target) |t| switch (t.scope) {
+                    .FUNCTION, .ENUM, .PROPERTY => {
+                        if(!auto) {
+                            window = try getFirstClassWindow(window, buffer);
+                        } else {
+                            window = try getClassWindow(window, buffer, t.identifier, allocator);
+                        }
 
-                    window = try getFunctionWindow(window, buffer, t.identifier, allocator);
-                    window = try getFunctionBodyWindow(window, buffer);
+                        buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
+                    },
 
-                    buffer.insertSlice(allocator, window.start, edit.data) catch return Error.FileWriteError;
-                    buffer.insert(allocator, window.start, '\n') catch return Error.FileWriteError;
-                },
+                    .PREFUNCTION => { //prepatch
+                        if(!auto) window = try getClassWindow(window, buffer, t.identifier, allocator);
 
-                .POSTFUNCTION => { //postpatch
-                    var window: Window = .{
-                        .end = buffer.items.len,
-                    };
+                        window = try getFunctionWindow(window, buffer, t.identifier, allocator);
+                        window = try getFunctionBodyWindow(window, buffer);
 
-                    window = try getFunctionWindow(window, buffer, t.identifier, allocator);
-                    try postpatchFunction(window, buffer, edit.data, allocator);
-                },
+                        buffer.insertSlice(allocator, window.start, edit.data) catch return Error.FileWriteError;
+                        buffer.insert(allocator, window.start, '\n') catch return Error.FileWriteError;
+                    },
 
-                else => return Error.SyntaxError,
-            } else return Error.SyntaxError,
+                    .POSTFUNCTION => { //postpatch
+                        if(!auto) window = try getClassWindow(window, buffer, t.identifier, allocator);
 
-            .CLASS => if(edit.target.target) |t| switch (t.scope) {
-                .FUNCTION, .ENUM, .PROPERTY => {
-                    var window: Window = .{
-                        .end = buffer.items.len,
-                    };
+                        window = try getFunctionWindow(window, buffer, t.identifier, allocator);
+                        try postpatchFunction(window, buffer, edit.data, allocator);
+                    },
 
-                    window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
-                    buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
-                },
-
-                else => return Error.SyntaxError,
-            } else return Error.SyntaxError,
+                    else => return Error.SyntaxError,
+                } else return Error.SyntaxError;
+            },
 
             else => return Error.SyntaxError,
         },

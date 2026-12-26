@@ -186,7 +186,10 @@ pub const ModLib = struct {
                     std.Thread.yield() catch {};
                 }
 
-                if (task_error != Error.Success) return task_error;
+                if (task_error != Error.Success) {
+                    std.debug.print("{}\n", .{task_error});
+                    return task_error;
+                }
                 const err = thread_error.load(.acquire);
                 if (@errorFromInt(err) != Error.Success) return @errorCast(@errorFromInt(err));
             }

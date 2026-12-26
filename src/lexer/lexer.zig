@@ -51,9 +51,9 @@ pub const Lexer = struct {
     }
 
     pub fn next(self: *Lexer) Token {
-        const start = self.index;
-
         if(self.skip()) return Token{ .tag = .newline, .lexeme = "\n" };
+        
+        const start = self.index;
 
         if (self.index >= self.source.len) {
             //end of file token

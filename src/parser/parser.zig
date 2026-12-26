@@ -18,6 +18,7 @@ pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*Scr
 
     var script_file_is_opened = false;
 
+
     var override_edit: ScriptEdit = .{ //edit queued to replace/add current .as file
         .file = allocator.dupe(u8, file) catch return Error.OutOfMemory,
         .operation = .REPLACE,
@@ -132,7 +133,7 @@ pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*Scr
             while(next.tag != .eof) : (next = lex.next()) {
                 if(next.tag == .@"kw_@end") break;
 
-                const new_data = allocator.print("{s} {s}", .{ edit.data, next.lexeme }) catch return Error.OutOfMemory;
+                const new_data = allocator.print("{s}{s} ", .{ edit.data, next.lexeme }) catch return Error.OutOfMemory;
                 errdefer allocator.free(new_data);
                 allocator.free(edit.data);
 
@@ -200,7 +201,7 @@ pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*Scr
             while(next.tag != .eof) : (next = lex.next()) {
                 if(next.tag == .@"kw_@end") break;
 
-                const new_data = allocator.print("{s} {s}", .{ edit.data, next.lexeme }) catch return Error.OutOfMemory;
+                const new_data = allocator.print("{s}{s} ", .{ edit.data, next.lexeme }) catch return Error.OutOfMemory;
                 errdefer allocator.free(new_data);
                 allocator.free(edit.data);
 
@@ -270,7 +271,7 @@ pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*Scr
             while(next.tag != .eof) : (next = lex.next()) {
                 if(next.tag == .@"kw_@end") break;
 
-                const new_data = allocator.print("{s} {s}", .{ edit.data, next.lexeme }) catch return Error.OutOfMemory;
+                const new_data = allocator.print("{s}{s} ", .{ edit.data, next.lexeme }) catch return Error.OutOfMemory;
                 errdefer allocator.free(new_data);
                 allocator.free(edit.data);
 
@@ -294,9 +295,11 @@ pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*Scr
 
         .text => {
             while(token.tag != .eof) : (token = lex.next()) {
-                if(tagIsFunctional(token.tag)) break;
-
-                const new_data = allocator.print("{s} {s}", .{ override_edit.data, token.lexeme }) catch return Error.OutOfMemory;
+                if(tagIsFunctional(token.tag)) {
+                    lex.index -= token.lexeme.len; //retry this token
+                    break;
+                }
+                const new_data = allocator.print("{s}{s} ", .{ override_edit.data, token.lexeme }) catch return Error.OutOfMemory;
                 errdefer allocator.free(new_data);
 
                 allocator.free(override_edit.data);
@@ -312,13 +315,12 @@ pub fn streamEdits(file: []const u8, data: []const u8, queue: *std.Io.Queue(*Scr
             override_edit.data = new_data;
         },
 
-        else => {
-            if(token.tag != .text) { //token got mistakenly lexed as parameter instead of text - assumed
-                token.tag = .text;
-                lex.index -= token.lexeme.len; //retry token
-                continue;
-            }
-            return Error.SyntaxError;
+        else => { //treat non-directive tokens as text
+            const new_data = allocator.print("{s}{s} ", .{ override_edit.data, token.lexeme }) catch return Error.OutOfMemory;
+            errdefer allocator.free(new_data);
+
+            allocator.free(override_edit.data);
+            override_edit.data = new_data;
         }
     };
 

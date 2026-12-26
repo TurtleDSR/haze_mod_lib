@@ -151,3 +151,6 @@ test-cs target='native' optimize='Debug': (lib target optimize)
 test-go target='native' optimize='Debug': (lib target optimize)
   @cp go/haze_mod_lib_go.dll test/go/
   @cd test/go/ && go run -race main.go
+
+reset-scripts:
+  unzip -qo test/static/sandbox/scripts.zip -d test/static/sandbox/Script/
