@@ -69,7 +69,6 @@ pub const Lexer = struct {
             return Token{ .tag = .text, .lexeme = lexeme };
         };
 
-        defer self.advance();
         return Token{ .tag = tag, .lexeme = lexeme };
     }
 

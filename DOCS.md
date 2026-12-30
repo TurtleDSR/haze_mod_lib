@@ -13,8 +13,6 @@
 
 * @end - Closes the scope of the current @patch or @add operation.
 
-* @// - Comment that will be stripped from the output file. Does not need a space after the slashes.
-
 ## Examples:
 * ### @open: 
   ```cpp
