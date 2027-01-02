@@ -1,4 +1,24 @@
-## Operators: (parameters are case sensitive)
+## Definition Convention
+It is standard convention for launchers to define a few macros via the library api.
+* GAME - name of the game being launched (ex: "It Takes Two").
+* LAUNCHER - name of the launcher being used (ex: "ITT Launcher").
+* name of the game (ex: IT_TAKES_TWO).
+
+* The library itself also defines each mods id, replacing . with _ and put in all caps (ex: COM_HAZELIGHTMODDING_HAZELIB).
+This only applies for hazemod formatted mods.
+
+## Instructions: (parameters are case sensitive)
+* @define \<name> \<value> - Defines a macro to text, if no value is provided, value will be set to "".
+
+* @{\<macro>} - Inline macro replacement; replaces the text here with whatever value macro holds.
+
+* @ifdef \<macro> - If macro is defined the code in that branch will be processed.
+
+* @ifndef \<macro> - If macro is not defined the code in that branch will be processed.
+
+* @elifdef \<macro>, @elifndef \<macro>, @else, @endif - Conditional control instructions, should be evident by 
+their names what they do.
+
 * @open \<file> - Opens a file, all operations will be done in this file until a new one is opened.
 
 * @import \<file> - Adds an import of the spcified file to the currently opened file.
@@ -95,3 +115,23 @@
   ```cpp
   @import Mods.MyMod.FunctionLibrary.as //imports a library to the currently opened file to use in a patched function.
   ```
+
+* ## @define:
+```cpp
+@define ITER 100
+
+for(int i = 0; i < @{ITER}; i++) {
+  //something to do
+}
+```
+
+* ## @ifdef:
+```cpp
+@ifdef IT_TAKES_TWO
+  // It takes two hooking code
+@elifdef SPLIT_FICTION
+  // Split fiction hooking code 
+@else
+  // generic fallback hook
+@endif
+```

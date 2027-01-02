@@ -40,6 +40,7 @@ struct mod_t {};
 %ignore modlib_init;
 %ignore modlib_deinit;
 %ignore modlib_getErrorMessageFromCode;
+%ignore modlib_define;
 %ignore modlib_queueMod;
 %ignore modlib_installMods;
 %ignore modlib_mod_load;

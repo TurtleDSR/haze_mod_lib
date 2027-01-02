@@ -15,7 +15,7 @@ const Window = struct {
     end: usize = 0,
 };
 
-pub fn executeEdit(dir: []const u8, step: *ScriptEdit, map: *ThreadMap, allocator: std.mem.Allocator, io: std.Io) Error!void {
+pub fn executeEdit(dir: []const u8, step: *ScriptEdit, map: *ThreadMap, definitions: *std.array_hash_map.String([]const u8), allocator: std.mem.Allocator, io: std.Io) Error!void {
     defer {
         step.deinit(allocator);
         allocator.destroy(step);
@@ -49,7 +49,7 @@ pub fn executeEdit(dir: []const u8, step: *ScriptEdit, map: *ThreadMap, allocato
     defer buf.deinit(allocator);
     buf.appendSlice(allocator, file_contents) catch return Error.OutOfMemory;
 
-    try resolveEdit(step, &buf, allocator);
+    try resolveEdit(step, &buf, definitions, allocator);
 
     var writer = file.writer(io, file_contents);
     writer.interface.writeAll(buf.items) catch return Error.FileWriteError;
@@ -57,7 +57,10 @@ pub fn executeEdit(dir: []const u8, step: *ScriptEdit, map: *ThreadMap, allocato
 }
 
 
-fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem.Allocator) Error!void {
+fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), definitions: *std.array_hash_map.String([]const u8), allocator: std.mem.Allocator) Error!void {
+    const data = try expandData(edit.data, definitions, allocator);
+    defer allocator.free(data);
+    
     switch(edit.operation) {
         .REPLACE => switch (edit.target.scope) {
             .AUTO, .GLOBAL => if(edit.target.target) |t| {
@@ -66,7 +69,7 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                 };
 
                 switch (t.scope) {
-                    .CLASS => window = try getClassWindow(window, buffer, edit.target.identifier, allocator),
+                    .CLASS => window = try getClassWindow(window, buffer, t.identifier, allocator),
                     .FUNCTION => window = try getFunctionWindow(window, buffer, t.identifier, allocator),
                     .PROPERTY => window = try getPropertyWindow(window, buffer, t.identifier, allocator),
                     .ENUM => window = try getEnumWindow(window, buffer, t.identifier, allocator),
@@ -74,10 +77,10 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                     else => return Error.SyntaxError,
                 }
 
-                buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
+                buffer.replaceRange(allocator, window.start, window.end - window.start, data) catch return Error.FileWriteError;
             } else if(edit.target.scope == .GLOBAL) { //replace entire file in global scope
                 buffer.clearRetainingCapacity();
-                buffer.appendSlice(allocator, edit.data) catch return Error.OutOfMemory;
+                buffer.appendSlice(allocator, data) catch return Error.OutOfMemory;
             } else return Error.SyntaxError,
 
             .CLASS => if(edit.target.target) |t| {
@@ -95,7 +98,7 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                     else => return Error.SyntaxError,
                 }
 
-                buffer.replaceRange(allocator, window.start, window.end - window.start, edit.data) catch return Error.FileWriteError;
+                buffer.replaceRange(allocator, window.start, window.end - window.start, data) catch return Error.FileWriteError;
             } else return Error.SyntaxError,
 
             else => return Error.SyntaxError,
@@ -103,11 +106,11 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
 
         .ADD => switch (edit.target.scope) {
             .IMPORT => { //append data at the top of the file
-                buffer.insertSlice(allocator, 0, edit.data) catch return Error.FileWriteError;
+                buffer.insertSlice(allocator, 0, data) catch return Error.FileWriteError;
             },
 
             .GLOBAL => { //append data at the end of the file
-                buffer.appendSlice(allocator, edit.data) catch return Error.FileWriteError;
+                buffer.appendSlice(allocator, data) catch return Error.FileWriteError;
             },
 
             .AUTO, .CLASS => {
@@ -125,7 +128,7 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                             window = try getFirstClassWindow(window, buffer);
                         }
 
-                        buffer.insertSlice(allocator, window.end - 1, edit.data) catch return Error.FileWriteError;
+                        buffer.insertSlice(allocator, window.end - 1, data) catch return Error.FileWriteError;
                     },
 
                     .PREFUNCTION => { //prepatch
@@ -134,7 +137,7 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                         window = try getFunctionWindow(window, buffer, t.identifier, allocator);
                         window = try getFunctionBodyWindow(window, buffer);
 
-                        buffer.insertSlice(allocator, window.start, edit.data) catch return Error.FileWriteError;
+                        buffer.insertSlice(allocator, window.start, data) catch return Error.FileWriteError;
                         buffer.insert(allocator, window.start, '\n') catch return Error.FileWriteError;
                     },
 
@@ -142,7 +145,7 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
                         if(!auto) window = try getClassWindow(window, buffer, edit.target.identifier, allocator);
 
                         window = try getFunctionWindow(window, buffer, t.identifier, allocator);
-                        try postpatchFunction(window, buffer, edit.data, allocator);
+                        try postpatchFunction(window, buffer, data, allocator);
                     },
 
                     else => return Error.SyntaxError,
@@ -159,7 +162,7 @@ fn resolveEdit(edit: *ScriptEdit, buffer: *std.ArrayList(u8), allocator: std.mem
 fn findString(window: Window, buffer: *std.ArrayList(u8), string: []const u8) ?usize {
     if (string.len == 0 or window.end - window.start < string.len) return null;
 
-    for(window.start..window.end - string.len) |i| {
+    for(window.start..window.end - string.len + 1) |i| {
         if (std.mem.startsWith(u8, buffer.items[i..window.end], string)) {
             if(i > 0) switch(buffer.items[i - 1]) {
                 ' ', '\t', '\r', '\n', ';', '{', '}' => {},
@@ -229,9 +232,9 @@ fn getClassWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []cons
                     win.start = i;
                     if (findClosingBracket(win, buffer)) |end| {
                         var j = s;
-                        while (j >= window.start) : (j -= 1) {
-                            if (buffer.items[j] == '\n') {
-                                win.start = j + 1;
+                        while (j > window.start) : (j -= 1) {
+                            if (buffer.items[j - 1] == '\n') {
+                                win.start = j;
                                 break;
                             }
                         }
@@ -268,9 +271,9 @@ fn getPropertyWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []c
                 win.start = i;
                 var j = s;
 
-                while (j >= window.start) : (j -= 1) {
-                    if (buffer.items[j] == '\n') {
-                        win.start = j + 1;
+                while (j > window.start) : (j -= 1) {
+                    if (buffer.items[j - 1] == '\n') {
+                        win.start = j;
                         break;
                     }
                 }
@@ -301,9 +304,9 @@ fn getEnumWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []const
                     win.start = i;
                     if (findClosingBracket(win, buffer)) |end| {
                         var j = s;
-                        while (j >= window.start) : (j -= 1) {
-                            if (buffer.items[j] == '\n') {
-                                win.start = j + 1;
+                        while (j > window.start) : (j -= 1) {
+                            if (buffer.items[j - 1] == '\n') {
+                                win.start = j;
                                 break;
                             }
                         }
@@ -337,9 +340,9 @@ fn getFunctionWindow(window: Window, buffer: *std.ArrayList(u8), identifier: []c
                     win.start = i;
                     if (findClosingBracket(win, buffer)) |end| {
                         var j = s;
-                        while (j >= window.start) : (j -= 1) {
-                            if (buffer.items[j] == '\n') {
-                                win.start = j + 1;
+                        while (j > window.start) : (j -= 1) {
+                            if (buffer.items[j - 1] == '\n') {
+                                win.start = j;
                                 break;
                             }
                         }
@@ -455,4 +458,42 @@ fn postpatchFunction(window: Window, buffer: *std.ArrayList(u8), data: []const u
     //add data at the end of the function in case of no return in void function
     buffer.insertSlice(allocator, current_end - 1, "\n") catch return Error.FileWriteError;
     buffer.insertSlice(allocator, current_end - 1, data) catch return Error.FileWriteError;
+}
+
+fn expandData(data: []const u8, definitions: *std.array_hash_map.String([]const u8), allocator: std.mem.Allocator) Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+
+    var i: usize = 0;
+    while(i < data.len) : (i += 1) {
+        switch (data[i]) {
+            '@' => {
+                if(data.len > i + 2 and data[i + 1] == '{') {
+                    var idx = i + 2;
+                    while(idx < data.len) : (idx += 1) {
+                        if(data[idx] == '}') {
+                            const macro_value = definitions.get(data[i + 2..idx]);
+                            if(macro_value) |val| {
+                                out.appendSlice(allocator, val) catch return Error.OutOfMemory;
+                            } else {
+                                return Error.InvalidDefinition;
+                            }
+                            i = idx;
+                            break;
+                        }
+                    } else {
+                        return Error.SyntaxError;
+                    }
+                } else {
+                    out.append(allocator, data[i]) catch return Error.OutOfMemory;
+                }
+            },
+
+            else => {
+                out.append(allocator, data[i]) catch return Error.OutOfMemory;
+            }
+        }
+    }
+
+    return allocator.dupe(u8, out.items) catch return Error.OutOfMemory;
 }

@@ -75,6 +75,28 @@ export fn modlib_deinit(handle: *modlib) callconv(.c) void {
     std.heap.c_allocator.destroy(ptr);
 }
 
+/// Defines a macro to the internal definition pool
+/// 
+/// **Parameters:**
+/// 
+/// *name* - name of the definition
+/// 
+/// *value* - value of the definition
+/// 
+/// **Returns:**
+///
+/// 0 on success, error code on failure.
+export fn modlib_define(handle: *modlib, name: [*c]const u8, value: [*c]const u8) c_int {
+    const slice_name: [:0]const u8 = std.mem.span(name);
+    const slice_value: [:0]const u8 = std.mem.span(value);
+    const ptr: *lib.ModLib = @ptrCast(@alignCast(handle));
+
+    ptr.*.define(slice_name, slice_value) catch |err| {
+        return @intFromError(err);
+    };
+    return 0;
+}
+
 /// Queues the mod to the internal mod pool.
 /// Call installMods to install all the mods at once.
 ///
@@ -223,6 +245,9 @@ export fn modlib_getErrorMessageFromCode(code: c_int) [*c]const u8 {
         Error.PropertiesOpenError => "Properties Open Exception",
         Error.PropertiesReadError => "Properties Read Exception",
         Error.PropertiesParseError => "Properties Parse Exception",
+        Error.InvalidDefinition => "Invalid Definition",
+        Error.DuplicateDefinition => "Duplicate Definition",
+        Error.DuplicateModID => "Duplicate Mod ID",
         else => "Unknown Error Occured",
     };
 }

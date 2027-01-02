@@ -70,6 +70,25 @@ func (m *ModLib) Close() {
 	}
 }
 
+// Defines a macro to the internal pool.
+func (m *ModLib) Define(name string, value string) error {
+	if m.ptr == nil {
+		return errors.New("ModLib handle is nil")
+	}
+
+	cName := C.CString(name)
+	defer C.free(unsafe.Pointer(cName))
+
+	cValue := C.CString(name)
+	defer C.free(unsafe.Pointer(cValue))
+
+	errorCode := C.modlib_define(m.ptr, cName, cValue)
+	if errorCode != 0 {
+		return errorFromCode(errorCode)
+	}
+	return nil
+}
+
 // Queues the mod to the internal mod pool.
 func (m *ModLib) QueueMod(mod *Mod) error {
 	if m.ptr == nil || mod == nil || mod.ptr == nil {

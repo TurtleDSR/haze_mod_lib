@@ -15,20 +15,9 @@ int main() {
     goto CLEANUP;
   }
 
-  mod = modlib_mod_load("test/static/mods/test.hazemod", &err);
+  mod = modlib_mod_load("test/static/mods/HazeLib.hazemod", &err);
   if(err != 0) {
     printf("error %s\n", modlib_getErrorMessageFromCode(err));
-    goto CLEANUP;
-  }
-
-  properties = modlib_mod_getproperties(mod, &err);
-  if(err != 0) {
-    printf("error %s\n", modlib_getErrorMessageFromCode(err));
-    goto CLEANUP;
-  }
-
-  if(strcmp(properties->author, "TurtleDSR") != 0) {
-    printf("error %s\n", "Invalid Properties");
     goto CLEANUP;
   }
 

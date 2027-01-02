@@ -19,6 +19,15 @@ pub const Token = struct {
         @"kw_@add",
         @"kw_@end",
 
+        @"kw_@define",
+
+        @"kw_@ifdef",
+        @"kw_@ifndef",
+        @"kw_@elifdef",
+        @"kw_@elifndef",
+        @"kw_@else",
+        @"kw_@endif",
+
         kw_global,
         kw_auto,
         kw_class,
@@ -100,19 +109,6 @@ pub const Lexer = struct {
                 '\n' => {
                     self.advance();
                     newline = true;
-                },
-
-                '@' => {
-                    if (self.source[self.index + 1] == '/' and self.source[self.index + 2] == '/') {
-                        while (self.index < self.source.len and self.source[self.index] != '\n') {
-                            self.advance();
-                        }
-                        if (self.index < self.source.len) {
-                            self.advance();
-                            newline = true;
-                        }
-                    }
-                    break;
                 },
 
                 '/' => {

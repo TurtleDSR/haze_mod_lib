@@ -27,7 +27,10 @@ extern "C" {
 #define MODLIB_PROPERTIESOPENERROR 14
 #define MODLIB_PROPERTIESREADERROR 15
 #define MODLIB_PROPERTIESPARSEERROR 16
-#define MODLIB_UNKNOWNERROR 17
+#define MODLIB_INVALIDDEFINITION 17
+#define MODLIB_DUPLICATEDEFINITION 18
+#define MODLIB_DUPLICATEMODID 19
+#define MODLIB_UNKNOWNERROR 20
 #endif
 
 /*
@@ -76,6 +79,16 @@ DLLIMPORT modlib* modlib_init(const char* game_path, int* err);
 Destroys a modlib handle
 */
 DLLIMPORT void modlib_deinit(modlib* handle);
+/*
+Defines a macro to the internal mod pool.
+
+\param handle modlib handle to install under.
+\param name macro identifier.
+\param value macro value.
+
+\returns 0 on success, error code on failure.
+*/
+DLLIMPORT int modlib_define(modlib* handle, const char* name, const char* value);
 /*
 Queues the mod to the internal mod pool.
 Call installMods to install all the mods at once.

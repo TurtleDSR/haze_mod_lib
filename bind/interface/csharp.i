@@ -105,6 +105,23 @@ namespace std {
     }
   }
 
+  void Define(const char* name, const char* value) {
+    if (!$self) {
+      throw std::runtime_error("ModLib instance is null (already closed or uninitialized).");
+    }
+    if (!name) {
+      throw std::runtime_error("Macro name cannot be null");
+    }
+    if (!value) {
+      throw std::runtime_error("Macro value cannot be null");
+    }
+
+    int err = modlib_define($self, name, value);
+    if(err != 0) {
+      throw std::runtime_error(modlib_getErrorMessageFromCode(err));
+    }
+  }
+
   void QueueMod(struct mod_t* mod) {
     if (!$self) {
       throw std::runtime_error("ModLib instance is null (already closed or uninitialized).");

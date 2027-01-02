@@ -6,6 +6,7 @@ const scriptedit = @import("../parser/scriptedit.zig");
 const threadmap = @import("../injector/threadmap.zig");
 
 const parser = @import("../parser/parser.zig");
+const definition = @import("../parser/definition.zig");
 const injector = @import("../injector/injector.zig");
 
 const zip = @import("zip");
@@ -24,8 +25,10 @@ const ThreadMap = threadmap.ThreadMap;
 pub const ModLib = struct {
     /// Path to the games script folder on disk. (<Steam_Common>/ItTakesTwo/Nuts/ for example)
     scripts_path: [:0]const u8,
-    /// Path to the games script folder on disk. (<Steam_Common>/ItTakesTwo/Nuts/Content/Paks/ for example)
+    /// Path to the games pak folder on disk. (<Steam_Common>/ItTakesTwo/Nuts/Content/Paks/ for example)
     pak_path: [:0]const u8,
+    /// Path to the games mods folder on disk. (<Steam_Common>/ItTakesTwo/Nuts/Mods/ for example)
+    mods_path: [:0]const u8,
     /// **Note:**
     ///
     /// This field is intended to be used only internally.
@@ -41,7 +44,15 @@ pub const ModLib = struct {
     /// **Note:**
     ///
     /// This field is intended to be used only internally.
+    _define_pool: std.array_hash_map.String([]const u8) = .empty,
+    /// **Note:**
+    ///
+    /// This field is intended to be used only internally.
     _zip_mod_pool: std.ArrayList(Mod) = .empty,
+    /// **Note:**
+    ///
+    /// This field is intended to be used only internally.
+    _define_arena: std.heap.ArenaAllocator,
     /// **Note:**
     ///
     /// This field is intended to be used only internally.
@@ -66,7 +77,9 @@ pub const ModLib = struct {
         const handle: ModLib = .{
             .scripts_path = allocator.printSentinel("{s}/Script/", .{game_path}, 0) catch return Error.OutOfMemory,
             .pak_path = allocator.printSentinel("{s}/Content/Paks/", .{game_path}, 0) catch return Error.OutOfMemory,
+            .mods_path = allocator.printSentinel("{s}/Mods/", .{game_path}, 0) catch return Error.OutOfMemory,
             ._allocator = allocator,
+            ._define_arena = std.heap.ArenaAllocator.init(allocator),
         };
 
         return handle;
@@ -76,11 +89,32 @@ pub const ModLib = struct {
     pub fn deinit(self: *ModLib) void {
         self._allocator.free(self.scripts_path);
         self._allocator.free(self.pak_path);
+        self._allocator.free(self.mods_path);
 
         self._hazemod_mod_pool.destroy(self._allocator);
         self._hazemod_mod_queue.deinit(self._allocator);
-        self._zip_mod_pool.deinit(self._allocator);
+        self._define_pool.deinit(self._allocator);
         self._hazemod_levels.deinit(self._allocator);
+        self._zip_mod_pool.deinit(self._allocator);
+
+        self._define_arena.deinit();
+    }
+
+    /// Defines a macro to the internal definition pool
+    /// 
+    /// **Parameters:**
+    /// 
+    /// *name* - name of the definition
+    /// 
+    /// *value* - value of the definition
+    /// 
+    /// May allocate memory
+    pub fn define(self: *ModLib, name: []const u8, value: []const u8) Error!void {
+        const arena = self._define_arena.allocator();
+
+        const n = arena.dupe(u8, name) catch return Error.OutOfMemory;
+        const v = arena.dupe(u8, value) catch return Error.OutOfMemory;
+        self._define_pool.put(self._allocator, n, v) catch return Error.OutOfMemory;
     }
 
     /// Queues the mod to the internal mod pool.
@@ -100,6 +134,17 @@ pub const ModLib = struct {
             },
             ModFormat.HAZEMOD => {
                 self._hazemod_mod_pool.addMod(self._allocator, mod) catch return Error.OutOfMemory;
+
+                const id_upper = std.ascii.allocUpperString(self._allocator, mod.properties.id) catch return Error.OutOfMemory;
+                defer self._allocator.free(id_upper);
+
+                const ident = self._allocator.alloc(u8, id_upper.len) catch return Error.OutOfMemory;
+                defer self._allocator.free(ident);
+
+                _ = std.mem.replace(u8, id_upper, ".", "_", ident);
+
+                if(self._define_pool.contains(ident)) return Error.DuplicateModID;
+                try self.define(ident, "");
             },
         }
     }
@@ -111,8 +156,16 @@ pub const ModLib = struct {
     /// All zip mods will be installed first, in order of queue index.
     /// Dependecies for hazemod mods will be evaluated and respected.
     ///
-    /// mod pool will be purged on installation success.
+    /// mod and define pools will be purged on function completion.
     pub fn installMods(self: *ModLib, io: std.Io) Error!void {
+        defer {
+            self._hazemod_mod_pool.purge();
+            self._zip_mod_pool.clearRetainingCapacity();
+            self._hazemod_mod_queue.clearRetainingCapacity();
+            self._define_pool.clearRetainingCapacity();
+            self._hazemod_levels.clearRetainingCapacity();
+        }
+
         //install zip mods.
         //must be done sequentially since theres no dependency system.
         for (self._zip_mod_pool.items) |mod| {
@@ -158,14 +211,94 @@ pub const ModLib = struct {
             }
 
             for (0..thread_count) |_| {
-                const thread = std.Thread.spawn(.{ .allocator = self._allocator }, threadExecuteEdits, .{ self.scripts_path, &thread_map, &edit_queue, &edit_count, &thread_error, io, self._allocator }) catch return Error.ThreadingError;
+                const thread = std.Thread.spawn(.{ .allocator = self._allocator }, threadExecuteEdits, .{ self.scripts_path, &thread_map, &self._define_pool, &edit_queue, &edit_count, &thread_error, io, self._allocator }) catch return Error.ThreadingError;
                 thread_list.appendAssumeCapacity(thread);
+            }
+
+            var define_arena = std.heap.ArenaAllocator.init(self._allocator);
+            defer define_arena.deinit();
+
+            var define_lock: std.Io.RwLock = .init;
+            var pending_conditionals: std.ArrayList(*definition.Conditional) = .empty;
+            defer pending_conditionals.deinit(self._allocator);
+
+            var level_mods: std.ArrayList(Mod) = .empty;
+            defer level_mods.deinit(self._allocator);
+
+            while (self._hazemod_mod_queue.items.len > 0) : (level += 1) {
+                level_mods.clearRetainingCapacity();
+                pending_conditionals.clearRetainingCapacity();
+
+                while (self._hazemod_mod_queue.items.len > 0 and self._hazemod_mod_queue.peek().?.dependency_level == level) { //start all mods of the current level
+                    if (self._hazemod_mod_queue.pop()) |m| {
+                        level_mods.append(self._allocator, m) catch return Error.OutOfMemory;
+                    } else {
+                        return Error.UnknownError;
+                    }
+                }
+
+                //find all definitions and resolve them in parallel
+                for (level_mods.items) |m| {
+                    const task = io.async(workerScanDefines, .{
+                        m,
+                        &define_lock,
+                        &pending_conditionals,
+                        define_arena.allocator(),
+                        self._allocator,
+                        io,
+                    });
+                    task_list.append(self._allocator, task) catch return Error.OutOfMemory;
+                }
+
+                var scan_error: Error = Error.Success;
+                for (task_list.items) |*t| {
+                    t.await(io) catch |err| {
+                        scan_error = err;
+                    };
+                }
+                task_list.clearRetainingCapacity();
+                if (scan_error != Error.Success) return scan_error;
+
+                //recursively resolve conditional macro definitions
+                resolveConditionals(
+                    &self._define_pool,
+                    &pending_conditionals,
+                    self._allocator
+                ) catch return Error.OutOfMemory;
+
+                for (level_mods.items) |m| {
+                    const task = io.async(workerStreamEdits, .{
+                        self,
+                        m,
+                        &self._define_pool,
+                        &edit_queue,
+                        &edit_count,
+                        self._allocator,
+                        io,
+                    });
+                    task_list.append(self._allocator, task) catch return Error.OutOfMemory;
+                }
+                var edit_err: Error = Error.Success;
+                for (task_list.items) |*t| {
+                    t.await(io) catch |err| {
+                        edit_err = err;
+                    };
+                }
+                task_list.clearRetainingCapacity();
+                if (edit_err != Error.Success) return edit_err;
+
+                while (edit_count.load(.acquire) > 0) { //wait until all edits are complete
+                    std.Thread.yield() catch {};
+                }
+
+                const err = thread_error.load(.acquire);
+                if (@errorFromInt(err) != Error.Success) return @errorCast(@errorFromInt(err));
             }
 
             while (self._hazemod_mod_queue.items.len > 0) : (level += 1) {
                 while (self._hazemod_mod_queue.items.len > 0 and self._hazemod_mod_queue.peek().?.dependency_level == level) { //start all mods of the current level
                     if (self._hazemod_mod_queue.pop()) |m| {
-                        const task: std.Io.Future(Error!void) = io.async(workerStreamEdits, .{ self, m, &edit_queue, &edit_count, self._allocator, io });
+                        const task: std.Io.Future(Error!void) = io.async(workerStreamEdits, .{ self, m, &self._define_pool, &edit_queue, &edit_count, self._allocator, io });
                         task_list.append(self._allocator, task) catch return Error.OutOfMemory;
                     } else {
                         return Error.UnknownError;
@@ -194,10 +327,6 @@ pub const ModLib = struct {
                 if (@errorFromInt(err) != Error.Success) return @errorCast(@errorFromInt(err));
             }
         }
-
-        self._hazemod_mod_pool.purge();
-        self._zip_mod_pool.clearRetainingCapacity();
-        self._hazemod_mod_queue.clearRetainingCapacity();
     }
 
     /// Installs a mod using the legacy zip format.
@@ -267,7 +396,7 @@ pub const ModLib = struct {
     }
 
     /// Streams edits to the queue to be executed multithreaded
-    fn workerStreamEdits(self: *ModLib, mod: Mod, queue: *std.Io.Queue(*ScriptEdit), queue_size: *std.atomic.Value(u8), allocator: std.mem.Allocator, io: std.Io) Error!void {
+    fn workerStreamEdits(self: *ModLib, mod: Mod, defines: *std.array_hash_map.String([]const u8), queue: *std.Io.Queue(*ScriptEdit), queue_size: *std.atomic.Value(u8), allocator: std.mem.Allocator, io: std.Io) Error!void {
         var z = zip.open(mod.path, zip.defaultCompressionLevel, 'r') catch return Error.FileOpenFailure;
         {
             defer z.close();
@@ -284,10 +413,10 @@ pub const ModLib = struct {
                     if (std.mem.eql(u8, std.Io.Dir.path.extension(entry_name), ".as")) { //check if file is .as
                         const contents = z.readEntry(allocator) catch return Error.FileReadError;
                         defer allocator.free(contents);
-                        try parser.streamEdits(entry_name, contents, queue, queue_size, allocator, io);
+                        try parser.streamEdits(entry_name, contents, defines, queue, queue_size, allocator, io);
                     }
 
-                    if (std.mem.eql(u8, std.Io.Dir.path.extension(entry_name), ".pak")) { //check if file is .pak
+                    else if (std.mem.eql(u8, std.Io.Dir.path.extension(entry_name), ".pak")) { //check if file is .pak
                         const basename = @constCast(std.Io.Dir.path.basename(entry_name));
                         const dot_index = std.mem.findLast(u8, basename, ".");
                         var pak_name: []u8 = undefined;
@@ -312,17 +441,114 @@ pub const ModLib = struct {
 
                         z.fileReadEntry(path) catch return Error.FileWriteError;
                     }
+
+                    else if(std.mem.eql(u8, entry_name, "properties.json")) { //ignore properties.json
+                        continue;
+                    }
+
+                    else { //put file under Mods/ folder
+                        z.fileReadEntry(allocator.printSentinel("{s}{s}", .{self.mods_path, entry_name}, 0) catch return Error.OutOfMemory) catch return Error.FileWriteError;
+                    }
                 }
             }
         }
     }
 };
 
+/// Scans for and stores the macro definitions and the conditions they rely on
+fn workerScanDefines(mod: Mod, define_lock: *std.Io.RwLock, pending_conditionals: *std.ArrayList(*definition.Conditional), arena: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io) Error!void {
+    var z = zip.open(mod.path, zip.defaultCompressionLevel, 'r') catch return Error.FileOpenFailure;
+    {
+        defer z.close();
+
+        const entries = z.getEntryTotal() catch return Error.FileReadError;
+
+        for (0..entries) |i| {
+            z.openEntryByIndex(i) catch return Error.FileReadError;
+            {
+                defer z.closeEntry();
+
+                const entry_name = z.getEntryName() catch return Error.FileReadError;
+
+                if (std.mem.eql(u8, std.Io.Dir.path.extension(entry_name), ".as")) { //check if file is .as
+                    const contents = z.readEntry(gpa) catch return Error.FileReadError;
+                    defer gpa.free(contents);
+                    try parser.scanDefines(contents, define_lock, pending_conditionals, arena, gpa, io);
+                }
+            }
+        }
+    }
+}
+
+/// Resolves conditional macro definitions.
+fn resolveConditionals(pool: *std.array_hash_map.String([]const u8), worklist: *std.ArrayList(*definition.Conditional), allocator: std.mem.Allocator) Error!void {
+    while (true) {
+        var added_any = false;
+
+        // Pass 1: fire only branches whose condition is already true.
+        // Pass 2: allow .ndef / .none (@else) to fire.
+        if (!try stepConditionals(pool, worklist, false, allocator, &added_any)) {
+            _ = try stepConditionals(pool, worklist, true, allocator, &added_any);
+        }
+
+        if (!added_any) break;
+    }
+}
+
+/// step through conditionals and attempt to resolve macros
+fn stepConditionals(pool: *std.array_hash_map.String([]const u8), worklist: *std.ArrayList(*definition.Conditional), assume_negative: bool, allocator: std.mem.Allocator, added_any: *bool) Error!bool {
+    var progressed = false;
+    var i: usize = 0;
+
+    while(i < worklist.items.len) {
+        const head = worklist.items[i];
+        var cur: ?*definition.Conditional = head;
+        var fired = false;
+
+        while(cur) |branch| {
+            const cond = switch (branch.condition) {
+                .def => pool.contains(branch.conditionValue),
+                .ndef => if(pool.contains(branch.conditionValue)) false else assume_negative,
+                .none => assume_negative,
+            };
+
+            if(cond) {
+                fired = true;
+                progressed = true;
+
+                for (branch.defines) |d| {
+                    if(pool.contains(d.name)) return Error.DuplicateDefinition;
+
+                    try pool.put(allocator, d.name, d.value);
+                    added_any.* = true;
+                }
+
+                for (branch.nested) |*child| {
+                    try worklist.append(allocator, child);
+                    added_any.* = true;
+                }
+                break;
+            }
+
+            if (!assume_negative) break;
+            cur = branch.elif;
+        }
+
+        if (fired) {
+            _ = worklist.swapRemove(i);
+        } else {
+            i += 1;
+        }
+    }
+
+    return progressed;
+}
+
 /// Executes edits from the queue multithreaded
-fn threadExecuteEdits(dir: []const u8, filemap: *ThreadMap, queue: *std.Io.Queue(*ScriptEdit), queue_size: *std.atomic.Value(u8), error_field: *std.atomic.Value(u16), io: std.Io, allocator: std.mem.Allocator) Error!void {
+fn threadExecuteEdits(dir: []const u8, filemap: *ThreadMap, definitions: *std.array_hash_map.String([]const u8), queue: *std.Io.Queue(*ScriptEdit), queue_size: *std.atomic.Value(u8), error_field: *std.atomic.Value(u16), io: std.Io, allocator: std.mem.Allocator) Error!void {
     while (queue.getOne(io)) |edit| {
         defer _ = queue_size.fetchSub(1, .release);
-        injector.executeEdit(dir, edit, filemap, allocator, io) catch |err| {
+        injector.executeEdit(dir, edit, filemap, definitions, allocator, io) catch |err| {
             error_field.store(@intFromError(err), .release);
         };
     } else |_| {

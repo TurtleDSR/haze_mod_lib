@@ -29,6 +29,10 @@ pub const Error = error{
     PropertiesReadError,
     PropertiesParseError,
 
+    InvalidDefinition,
+    DuplicateDefinition,
+    DuplicateModID,
+
     UnknownError,
 };
 
