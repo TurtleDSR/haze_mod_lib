@@ -447,7 +447,13 @@ pub const ModLib = struct {
                     }
 
                     else { //put file under Mods/ folder
-                        z.fileReadEntry(allocator.printSentinel("{s}{s}", .{self.mods_path, entry_name}, 0) catch return Error.OutOfMemory) catch return Error.FileWriteError;
+                        const path = allocator.printSentinel("{s}{s}", .{self.mods_path, entry_name}, 0) catch return Error.OutOfMemory;
+                        defer allocator.free(path);
+
+                        if (std.Io.Dir.path.dirname(path)) |parent_dir| {
+                            std.Io.Dir.cwd().createDirPath(io, parent_dir) catch return Error.FileWriteError;
+                        }
+                        z.fileReadEntry(path) catch return Error.FileWriteError;
                     }
                 }
             }
